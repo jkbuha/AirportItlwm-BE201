@@ -652,9 +652,9 @@ IOReturn AirportItlwm::setProperties(OSObject *properties)
 {
     auto dictionary=OSDynamicCast(OSDictionary,properties);
     if(dictionary && dictionary->getObject("BE201FirmwareReorder")){
-        auto flag=OSDynamicCast(OSBoolean,dictionary->getObject("BE201FirmwareReorder"));auto native=OSDynamicCast(ItlBE201,fHalService);
-        if(!flag || !native)return kIOReturnBadArgument;
-        return native->setFirmwareReorder(flag->isTrue());
+        auto flag=dictionary->getObject("BE201FirmwareReorder");auto native=OSDynamicCast(ItlBE201,fHalService);
+        if(!native || (flag!=kOSBooleanTrue && flag!=kOSBooleanFalse))return kIOReturnBadArgument;
+        return native->setFirmwareReorder(flag==kOSBooleanTrue);
     }
     if(dictionary && dictionary->getObject("BE201ScanSurvey")){
         auto number=OSDynamicCast(OSNumber,dictionary->getObject("BE201ScanSurvey"));auto native=OSDynamicCast(ItlBE201,fHalService);
