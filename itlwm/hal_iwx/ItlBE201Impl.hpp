@@ -587,13 +587,13 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(!result)result=command(15,5,&tlc,sizeof(tlc));if(!result){authorized=true;failure=0;}
         BE201Log::append("BE201-AIRPORT authorize result=%d authorized=%u aid=%u\n",result,authorized,bss.aid);publishLog();return result;
     }
-    bool copyBss(){
+    bool copyBss(bool negotiated=false){
         uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
         unsigned rateSource=0;bool valid=be201AirportBss(ic(),ic()->ic_bss,bss,&beaconRates,now,&rateSource);
         if(valid && htEnabled && ic()->ic_bss && (ic()->ic_bss->ni_flags&IEEE80211_NODE_HT)){
             auto node=ic()->ic_bss;
             bss.ht=be201_airport::ht20Profile(node->ni_rxmcs,chains==3?2:1,node->ni_htcaps,node->ni_ampdu_param);
-            if(width40Enabled && node->ni_chw==IEEE80211_CHAN_WIDTH_40)bss.ht=be201_airport::widen40(bss.ht,node->ni_htcaps,node->ni_htop0,
+            if(negotiated && width40Enabled && node->ni_chw==IEEE80211_CHAN_WIDTH_40)bss.ht=be201_airport::widen40(bss.ht,node->ni_htcaps,node->ni_htop0,
                 be201_airport::nvm40Offset(nvm,sizeof(nvm),bss.channel));
             valid=bss.ht.enabled && bss.ht.valid();
         }
@@ -650,7 +650,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             if(!managementAdded){result=addQueue(true);if(result)return result;}
         }
         if(next==IEEE80211_S_RUN){
-            if(!copyBss()||!bss.aid)return EINVAL;
+            if(!copyBss(true)||!bss.aid)return EINVAL;
             int result=programmedPhy.apply(bss,false,[this](const be201_mac::iwl_phy_context_cmd &phy){return command(8,1,&phy,sizeof(phy));});
             if(result)return result;
             be201_mac::iwl_mac_config_cmd mac;be201_mac::iwl_sta_cfg_cmd station;be201_mac::iwl_link_config_cmd link;
