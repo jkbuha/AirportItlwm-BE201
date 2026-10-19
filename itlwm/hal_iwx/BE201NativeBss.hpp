@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+#pragma once
+#include "BE201NativeCommands.hpp"
+#include "BE201Channels.hpp"
+#include "BE201HT.hpp"
+
+namespace be201_airport {
+// A value copy from the selected net80211 node; never retain the node in a
+// firmware worker and never select an AP using lab constants.
+struct Bss {
+    uint8_t local[6], peer[6];
+    unsigned channel, aid, beaconTU, dtimPeriod, legacyRates, basicRates;
+    bool shortPreamble, shortSlot;
+    Ht20Profile ht{};
+    bool valid() const {
+        unsigned a = 0, b = 0;
+        for (unsigned i = 0; i < 6; ++i) { a |= local[i]; b |= peer[i]; }
+        return ht.valid() && a && b && !(local[0] & 1) && !(peer[0] & 1) &&
+            memcmp(local, peer, 6) && legacyChannel(channel) &&
+            beaconTU && beaconTU <= 65535 && dtimPeriod <= 255 &&
+            legacyRates && !(legacyRates & ~4095U) &&
+            (channel<14 || !(legacyRates&15)) &&
+            basicRates && !(basicRates & ~legacyRates) && aid <= 2007;
+    }
+};
+inline bool phy(be201_mac::iwl_phy_context_cmd &command, const Bss &bss, bool modify) {
+    memset(&command, 0, sizeof(command)); if (!bss.valid()) return false;
+    put(&command.action, modify ? 2 : 1, 4);
+    put(&command.ci.channel, bss.channel, 4); command.ci.band = bss.channel<14 ? 1 : 0; // legacy 20MHz, native PHY band enum
+    command.secondary_ctrl_chnl_loc = 4; return true;
+}
+inline bool mac(be201_mac::iwl_mac_config_cmd &command, const Bss &bss, bool associated, bool authorized) {
+    memset(&command, 0, sizeof(command));
+    if (!bss.valid() || (associated && !bss.aid) || (authorized && !associated)) return false;
+    put(&command.action, 2, 4); put(&command.mac_type, 5, 4);
+    memcpy(command.local_mld_addr, bss.local, 6);
+    put(&command.filter_flags, 12, 4); // multicast plus beacons for host net80211 tracking
+    put(&command.nic_not_ack_enabled, 1, 4);
+    command.client.is_assoc = associated;
+    put(&command.client.assoc_id, associated ? bss.aid : 0, 2);
+    put(&command.client.data_policy, associated && !authorized ? 1 : 0, 2);
+    return true;
+}
+inline bool link(be201_mac::iwl_link_config_cmd &command, const Bss &bss, bool active, bool associated) {
+    memset(&command, 0, sizeof(command));
+    if (!bss.valid() || (associated && !bss.aid)) return false;
+    put(&command.action, 2, 4); memcpy(command.local_link_addr, bss.local, 6);
+    put(&command.active, active, 4);
+    put(&command.modify_mask, associated ? 0x1a : active ? 1 : 2, 4);
+    put(&command.cck_rates, bss.basicRates & 15, 4);
+    put(&command.ofdm_rates, bss.basicRates >> 4, 4);
+    put(&command.cck_short_preamble, bss.shortPreamble, 4);
+    put(&command.short_slot, bss.shortSlot, 4);
+    put(&command.qos_flags, bss.ht.enabled ? 3 : 2, 4);
+    put(&command.bi, bss.beaconTU, 4);
+    put(&command.dtim_interval, bss.beaconTU * bss.dtimPeriod, 4);
+    for (unsigned i = 0; i < 4; ++i) {
+        put(&command.ac[i].cw_min, 15, 2); put(&command.ac[i].cw_max, 1023, 2);
+        command.ac[i].aifsn = 2; command.ac[i].fifos_mask = uint8_t(1U << i);
+    }
+    return true;
+}
+inline bool station(be201_mac::iwl_sta_cfg_cmd &command, const Bss &bss, bool associated, bool authorized = false) {
+    memset(&command, 0, sizeof(command));
+    if (!bss.valid() || (associated && !bss.aid) || (authorized && !associated)) return false;
+    put(&command.sta_id, 1, 4); put(&command.link_mask, 1, 4);
+    memcpy(command.peer_mld_address, bss.peer, 6); memcpy(command.peer_link_address, bss.peer, 6);
+    put(&command.assoc_id, associated ? bss.aid : 0, 4);
+    // Linux mld sets firmware MFP until AUTHORIZED, even without negotiated PMF.
+    put(&command.mfp, authorized ? 0 : 1, 4);
+    if(bss.ht.enabled){
+        put(&command.mimo,bss.ht.mcs[1]?1:0,4);
+        put(&command.mimo_protection,bss.ht.mimoProtection?1:0,4);
+        put(&command.tx_ampdu_max_size,bss.ht.ampduFactor,4);
+        put(&command.tx_ampdu_spacing,bss.ht.ampduDensity,4);
+    }
+    // PMF/HE/EHT and block-ack sessions remain unnegotiated.
+    return true;
+}
+}
