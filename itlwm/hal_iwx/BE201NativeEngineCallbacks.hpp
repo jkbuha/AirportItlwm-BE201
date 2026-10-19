@@ -16,6 +16,7 @@ public:
     virtual bool commandReply(uint64_t epoch, unsigned sequence, uint8_t opcode,
         uint8_t group, int result, const uint8_t *payload, unsigned bytes) = 0;
     virtual void receiveRelease(unsigned,const uint8_t*,unsigned){}
+    virtual void controlTransmitted(unsigned status) { (void)status; }
     virtual unsigned transmitWindow(){return 32;}
     virtual bool takeFrame(bool management, be201_airport::TxQueue::Frame &frame) = 0;
     virtual void transmitted(bool management, unsigned count, unsigned status, unsigned retries, unsigned rate) = 0;

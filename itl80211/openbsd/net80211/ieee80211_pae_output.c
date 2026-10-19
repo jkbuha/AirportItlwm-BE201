@@ -139,6 +139,8 @@ ieee80211_send_eapol_key(struct ieee80211com *ic, mbuf_t m,
         timeout_add_msec(&ni->ni_eapol_to, 100);
 #endif
     
+    if (ic->ic_send_eapol)
+        return (*ic->ic_send_eapol)(ic, m);
     error = ifq_enqueue(&ifp->if_snd, m);
     if (error) {
         XYLog("%s enqueue fail!!\n", __FUNCTION__);

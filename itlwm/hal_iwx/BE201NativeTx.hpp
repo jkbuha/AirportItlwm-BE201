@@ -32,7 +32,7 @@ class TxQueue {
 public:
     static constexpr unsigned Capacity = 64, MaxFrameBytes = 2304;
     enum Result { Accepted, Full, Rejected };
-    struct Frame { unsigned bytes; bool hardwareKey, authorized;
+    struct Frame { unsigned bytes; bool hardwareKey, authorized, highPriority;
         uint64_t epoch; uint8_t data[MaxFrameBytes]; };
 private:
     Frame frames[Capacity]{};
@@ -41,11 +41,11 @@ private:
     bool accepting = false;
 public:
     void start() { accepting = true; }
-    Result submit(const uint8_t *data, unsigned bytes, bool hardwareKey, bool authorized) {
+    Result submit(const uint8_t *data, unsigned bytes, bool hardwareKey, bool authorized, bool highPriority=false) {
         if (!accepting || !data || bytes < 24 || bytes > MaxFrameBytes) return Rejected;
         if (count == Capacity) return Full;
         Frame &frame = frames[writer];
-        frame.bytes = bytes; frame.hardwareKey = hardwareKey; frame.authorized = authorized;
+        frame.bytes = bytes; frame.hardwareKey = hardwareKey; frame.authorized = authorized; frame.highPriority=highPriority;
         frame.epoch = epoch; memcpy(frame.data, data, bytes);
         writer = (writer + 1) % Capacity; ++count; return Accepted;
     }

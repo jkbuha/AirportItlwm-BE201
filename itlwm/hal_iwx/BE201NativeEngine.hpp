@@ -559,7 +559,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                     bool auxQueueValid=false;uint16_t auxQid=0,auxFlags=0,auxPointer=0;
                     uint16_t peerQid=0,dataQid=0;
                     bool commandPending=false;unsigned commandPointer=15,commandSequence=0;
-                    uint64_t commandAt=0,managementPendingAt=0;
+                    uint64_t commandAt=0,managementPendingAt=0;bool managementControlPending=false;
                     bool nvmSubmitted=false,nvmResponse=false;unsigned nvmLength=0;uint32_t nvmFlags=0;
                     uint32_t initResponseFlags = 0;
                     unsigned int initResponsePayload = 0;
@@ -701,6 +701,8 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                                 }
                                 if (peerQid && be201::authenticationTxResponse({packet+8,length-4},peerQid,reply) &&
                                     managementProgress.finish(reply.ssn)) {
+                                    if(managementControlPending)callbacks.controlTransmitted(reply.status);
+                                    managementControlPending=false;
                                     callbacks.transmitted(true,1,reply.status,reply.retries,reply.rate); managementPendingAt=elapsed;
                                 }
                             }
@@ -830,13 +832,14 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                             auto descriptor=reinterpret_cast<iwl_tfh_tfd*>(static_cast<uint8_t*>(mappings[initCommand].memory->getBytesNoCopy())+256);
                             if(!managementProgress.begin(logical,slot) ||
                                 !be201_airport::txCommand(data,4096,workScratch.frame.data,workScratch.frame.bytes,peerQid,slot,
-                                    workScratch.frame.hardwareKey,workScratch.frame.authorized,layout) ||
+                                    workScratch.frame.hardwareKey,workScratch.frame.authorized,layout,workScratch.frame.highPriority) ||
                                 !be201_airport::txDescriptor(*descriptor,mappings[authData].address,layout)){rxInvalid=true;break;}
                             auto counts=static_cast<uint16_t*>(mappings[peerByteCounts].memory->getBytesNoCopy());
                             counts[slot]=OSSwapHostToLittleInt16(uint16_t(workScratch.frame.bytes));
                             auto destination=static_cast<uint8_t*>(mappings[peerTx].memory->getBytesNoCopy())+slot*256;
                             memcpy(destination+2,reinterpret_cast<uint8_t*>(descriptor)+2,sizeof(*descriptor)-2);
                             OSSynchronizeIO();memcpy(destination,&descriptor->num_tbs,2);OSSynchronizeIO();
+                            managementControlPending=workScratch.frame.highPriority;
                             write(0x460,(uint32_t(peerQid)<<16)|managementProgress.next);managementPendingAt=elapsed;
                             be201_airport::wipe(&workScratch.frame,sizeof(workScratch.frame));
                         }
@@ -849,7 +852,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                             auto data=static_cast<uint8_t*>(mappings[wpaArena].memory->getBytesNoCopy())+slot*4096;
                             auto descriptor=reinterpret_cast<iwl_tfh_tfd*>(static_cast<uint8_t*>(mappings[initCommand].memory->getBytesNoCopy())+256);
                             if(!be201_airport::txCommand(data,4096,workScratch.frame.data,workScratch.frame.bytes,dataQid,slot,
-                                workScratch.frame.hardwareKey,workScratch.frame.authorized,layout) ||
+                                workScratch.frame.hardwareKey,workScratch.frame.authorized,layout,workScratch.frame.highPriority) ||
                                 !be201_airport::txDescriptor(*descriptor,mappings[wpaArena].address+slot*4096,layout)){rxInvalid=true;break;}
                             auto counts=static_cast<uint16_t*>(mappings[dataByteCounts].memory->getBytesNoCopy());
                             counts[slot]=OSSwapHostToLittleInt16(uint16_t(workScratch.frame.bytes));

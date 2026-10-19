@@ -64,7 +64,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned rxBAPreAdvances=0;
     unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAAMSDUDrops=0,rxBAMatched=0;
     unsigned rxDataRate=0,rxDataHT=0,rxDataOther=0,rxMCS[16]{};uint64_t rxDataBytes=0;
-    unsigned rxDropSamples=0;
+    unsigned rxDropSamples=0,eapolPeerQueued=0,eapolPeerCompleted=0,eapolPeerFailed=0;
     unsigned auditUnicast=0,auditGroup=0,auditQoS=0,auditPad=0,auditAMSDU=0;
     unsigned auditCurrentIV=0,auditAlternateIV=0,auditNeitherIV=0,auditNoEthernet=0;
     unsigned auditLegacySamples=0,auditHTSamples=0;
@@ -131,7 +131,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage82");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage83");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -201,6 +201,9 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201RXManagementDiscard",ic()->ic_stats.is_rx_mgtdiscard,32);
         controller->setProperty("BE201Width40Enabled",width40Enabled);
         controller->setProperty("BE201FirmwareReorder",firmwareReorder);
+        controller->setProperty("BE201EapolPeerQueued",eapolPeerQueued,32);
+        controller->setProperty("BE201EapolPeerCompleted",eapolPeerCompleted,32);
+        controller->setProperty("BE201EapolPeerFailed",eapolPeerFailed,32);
         controller->setProperty("BE201WidthTrialPeerPinned",widthPeer.active);
         controller->setProperty("BE201NVMHT40Channels",nvm40Channels,32);
         controller->setProperty("BE201NegotiatedWidthMHz",associated && bss.ht.enabled?(bss.ht.width?40:20):20,32);
@@ -536,6 +539,15 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         IOInterruptState state=IOSimpleLockLockDisableInterrupt(txLock);
         bool result=(mgmt?management:data).take(frame);IOSimpleLockUnlockEnableInterrupt(txLock,state);return result;
     }
+    void controlTransmitted(unsigned status) override{
+        struct Result{State *self;unsigned status;} result{this,status};
+        gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+            auto r=static_cast<Result*>(argument);auto s=r->self;
+            if((r->status&255)==1 || (r->status&255)==2)++s->eapolPeerCompleted;else ++s->eapolPeerFailed;
+            BE201Log::append("BE201-EAPOL peer completion status=0x%x completed=%u failed=%u\n",r->status,s->eapolPeerCompleted,s->eapolPeerFailed);
+            s->publish();s->publishLog();return kIOReturnSuccess;
+        },&result);
+    }
     struct TxDone {State *self;unsigned count,status,retries,rate;bool management;};
     unsigned transmitWindow() override{
         IOInterruptState saved=IOSimpleLockLockDisableInterrupt(txLock);
@@ -811,6 +823,44 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             if(ifp->netStat){if(valid)++ifp->netStat->outputPackets;else ++ifp->netStat->outputErrors;}
         }
     }
+    int queueEapol(mbuf_t packet){
+        if(!packet)return EINVAL;
+        auto ifp=&ic()->ic_ac.ac_if;
+        if(closing || !readyFlag || !(ifp->if_flags&IFF_RUNNING)){
+            mbuf_freem(packet);return ENXIO;
+        }
+        if(mbuf_len(packet)<sizeof(ether_header) && mbuf_pullup(&packet,sizeof(ether_header))!=0)return EINVAL;
+        ether_header ethernet{};
+        if(mbuf_copydata(packet,0,sizeof(ethernet),&ethernet)!=0 || ethernet.ether_type!=htons(ETHERTYPE_PAE)){
+            mbuf_freem(packet);return EINVAL;
+        }
+        ieee80211_node *node=nullptr;
+        packet=ieee80211_encap(ifp,packet,&node);
+        if(!packet)return EINVAL;
+        unsigned bytes=unsigned(mbuf_pkthdr_len(packet));
+        bool valid=bytes>=32 && bytes<=sizeof(frameWorkspace.data);
+        if(valid)valid=mbuf_copydata(packet,0,bytes,frameWorkspace.data)==0;
+        bool hardwareKey=valid && (frameWorkspace.data[1]&0x40);
+        if(hardwareKey){
+            auto key=node?ieee80211_get_txkey(ic(),reinterpret_cast<ieee80211_frame*>(frameWorkspace.data),node):nullptr;
+            valid=key && key->k_cipher==IEEE80211_CIPHER_CCMP && key->k_len==16 && key->k_tsc<(1ULL<<48)-1;
+            if(valid){++key->k_tsc;keyState.observe(0,key->k_tsc,key->k_rsc);}
+        }
+        be201_airport::TxLayout layout;
+        if(valid)valid=be201_airport::txCommand(validationWorkspace,sizeof(validationWorkspace),frameWorkspace.data,bytes,1,0,hardwareKey,authorized,layout,true);
+        if(valid){
+            IOInterruptState saved=IOSimpleLockLockDisableInterrupt(txLock);
+            valid=management.submit(frameWorkspace.data,bytes,hardwareKey,authorized,true)==be201_airport::TxQueue::Accepted;
+            IOSimpleLockUnlockEnableInterrupt(txLock,saved);
+        }
+        unsigned keyInfo=valid && bytes>=39?(unsigned(frameWorkspace.data[37])<<8|frameWorkspace.data[38]):0;
+        mbuf_freem(packet);if(node)ieee80211_release_node(ic(),node);
+        if(valid){++eapolTx;++eapolPeerQueued;++txFrames;if(hardwareKey)++txProtected;}
+        else ++eapolPeerFailed;
+        if(ifp->netStat){if(valid)++ifp->netStat->outputPackets;else ++ifp->netStat->outputErrors;}
+        BE201Log::append("BE201-EAPOL peer queued=%u key_info=0x%x bytes=%u protected=%u result=%u\n",eapolPeerQueued,keyInfo,bytes,hardwareKey,valid);
+        publish();publishLog();return valid?0:ENOBUFS;
+    }
 };
 
 bool ItlBE201::match(IOPCIDevice *device){return device && device->configRead16(kIOPCIConfigVendorID)==0x8086 &&
@@ -847,7 +897,7 @@ bool ItlBE201::attach(IOPCIDevice *device){
     };
     com.ic_ampdu_tx_start=[](ieee80211com*,ieee80211_node*,uint8_t)->int{return EOPNOTSUPP;};
     if_attach(ifp);ieee80211_ifattach(ifp,getController());state->attached=true;
-    state->stackNewState=com.ic_newstate;com.ic_newstate=newState;com.ic_set_key=setKey;com.ic_delete_key=deleteKey;com.ic_bgscan_start=backgroundScan;
+    com.ic_send_eapol=sendEapol;state->stackNewState=com.ic_newstate;com.ic_newstate=newState;com.ic_set_key=setKey;com.ic_delete_key=deleteKey;com.ic_bgscan_start=backgroundScan;
     state->transitionTimer=IOTimerEventSource::timerEventSource(this,State::runTransition);
     if(!state->transitionTimer || getMainWorkLoop()->addEventSource(state->transitionTimer)!=kIOReturnSuccess)return false;
     IOReturn status=state->deferred ? kIOReturnSuccess : getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
@@ -900,6 +950,16 @@ void ItlBE201::deleteKey(ieee80211com *ic,ieee80211_node *,ieee80211_key *key){
     if(self->state->readyFlag && self->state->keyState.same(index,key->k_key)){
         self->state->pendingKeyDelete|=1U<<index;self->state->transitionTimer->setTimeoutMS(0);
     }
+}
+int ItlBE201::sendEapol(ieee80211com *ic,mbuf_t packet){
+    auto self=static_cast<ItlBE201*>(ic->ic_softc);
+    if(!self->state){if(packet)mbuf_freem(packet);return ENXIO;}
+    struct Request{State *state;mbuf_t packet;int result=ENXIO;bool consumed=false;} request{self->state,packet};
+    self->getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+        auto r=static_cast<Request*>(argument);r->consumed=true;r->result=r->state->queueEapol(r->packet);return kIOReturnSuccess;
+    },&request);
+    if(!request.consumed && packet)mbuf_freem(packet);
+    return request.result;
 }
 void ItlBE201::startOutput(struct _ifnet *ifp){
     auto self=static_cast<ItlBE201*>(ifp->if_softc);if(!self->state)return;

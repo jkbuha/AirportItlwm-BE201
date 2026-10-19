@@ -47,7 +47,7 @@ struct TxLayout { unsigned headerBytes, commandBytes, bodyOffset, bodyBytes; };
 // Non-aggregated STA mode only until aggregation/PMF negotiation is supported.
 inline bool txCommand(uint8_t *out, size_t capacity, const uint8_t *frame,
                       size_t frameBytes, unsigned queue, unsigned slot,
-                      bool hardwareKey, bool authorized, TxLayout &layout) {
+                      bool hardwareKey, bool authorized, TxLayout &layout, bool highPriority=false) {
     layout = {};
     if (!out || !frame || frameBytes < 24 || frameBytes > 2304 ||
         queue == 0 || queue > 255 || slot > 127) return false;
@@ -72,7 +72,7 @@ inline bool txCommand(uint8_t *out, size_t capacity, const uint8_t *frame,
     out[0] = 0x1c; out[2] = uint8_t(slot); out[3] = uint8_t(queue);
     put(out + 4, frameBytes, 2);
     unsigned flags = hardwareKey ? 0 : 2;
-    if (type == 0 || !authorized) flags |= 4;
+    if (type == 0 || !authorized || highPriority) flags |= 4;
     put(out + 6, flags, 2);
     put(out + 8, (header / 2) << 8 | (paddedHeader != header ? 1 << 13 : 0), 4);
     memcpy(out + 32, frame, header);

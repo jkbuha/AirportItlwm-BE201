@@ -420,6 +420,8 @@ struct ieee80211com {
 	void			(*ic_updateedca)(struct ieee80211com *);
     void            (*ic_updatedtim)(struct ieee80211com *);
 	void			(*ic_set_tim)(struct ieee80211com *, int, int);
+    /* Optional driver control port. Consumes the Ethernet mbuf on every return. */
+    int (*ic_send_eapol)(struct ieee80211com *, mbuf_t) = nullptr;
 	int			(*ic_set_key)(struct ieee80211com *,
 				    struct ieee80211_node *,
 				    struct ieee80211_key *);

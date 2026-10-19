@@ -12,6 +12,7 @@ class ItlBE201 : public ItlHalService, public ItlDriverInfo, public ItlDriverCon
     static int newState(ieee80211com *, ieee80211_state, int);
     static int setKey(ieee80211com *, ieee80211_node *, ieee80211_key *);
     static void deleteKey(ieee80211com *, ieee80211_node *, ieee80211_key *);
+    static int sendEapol(ieee80211com *, mbuf_t);
     static void startOutput(struct _ifnet *);
     static void watchdog(struct _ifnet *);
     static int ioctl(struct _ifnet *, u_long, caddr_t);
