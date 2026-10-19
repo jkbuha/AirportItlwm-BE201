@@ -4,11 +4,12 @@ import subprocess,tempfile
 r=Path(__file__).resolve().parents[1];s=(r/'itlwm/hal_iwx/ItlBE201Impl.hpp').read_text()
 a=s.index('IOReturn ItlBE201::setHTMode(');b=s.index('unsigned ItlBE201::getDataRateHalfMbps()',a)
 methods=s[a:b]
+a=s.index("IOReturn ItlBE201::setWidthMode(");b=s.index("IOReturn ItlBE201::setReceiveAggregation(",a);methods+=s[a:b]
 a=s.index('void ItlBE201::watchdog(');b=s.index('int ItlBE201::ioctl(',a);watchdog=s[a:b]
 pre=r'''#include <cassert>
 #include <cstdint>
 #include <cstdio>
-using IOReturn=int;constexpr int kIOReturnNotReady=1,kIOReturnBusy=2,kIOReturnSuccess=0,kIOReturnError=3,IEEE80211_S_SCAN=1;
+using IOReturn=int;constexpr int kIOReturnNotReady=1,kIOReturnBusy=2,kIOReturnSuccess=0,kIOReturnError=3,kIOReturnUnsupported=4,IEEE80211_S_SCAN=1;
 struct OSObject{virtual ~OSObject()=default;};struct ItlBE201;
 struct _ifnet{void*if_softc;};
 struct Gate{template<class F>int runAction(F f,void*a){return f(nullptr,a,nullptr,nullptr,nullptr);}};
@@ -17,11 +18,11 @@ struct IC{struct{_ifnet ac_if;}ic_ac;};
 void ieee80211_watchdog(_ifnet*){}
 struct BE201Log{template<class...T>static void append(const char*,T...) {}};
 struct State{bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false;
- uint64_t htTrialDeadline=0;unsigned configured=0,published=0;struct{struct{bool enabled=false;}ht;}bss;
+ uint64_t htTrialDeadline=0;unsigned nvm40Channels=28;unsigned configured=0,published=0;struct{unsigned channel=124;struct{bool enabled=false;}ht;}bss;
  void configureChannels(){++configured;}void publish(){++published;}void publishLog(){}
 };
 struct ItlBE201:OSObject{State*state=nullptr;Gate gate;IC com;unsigned requests=0;
- Gate*getMainCommandGate(){return &gate;}IOReturn setHTMode(bool);IOReturn confirmHTMode();static void watchdog(_ifnet*);
+ Gate*getMainCommandGate(){return &gate;}IOReturn setHTMode(bool);IOReturn setWidthMode(bool);IOReturn confirmHTMode();static void watchdog(_ifnet*);
  static int newState(IC*ic,int next,int){assert(next==IEEE80211_S_SCAN);auto self=static_cast<ItlBE201*>(ic->ic_ac.ac_if.if_softc);++self->requests;return 0;}
 };
 '''
@@ -38,7 +39,19 @@ uptime=state.htTrialDeadline-1;ItlBE201::watchdog(&h.com.ic_ac.ac_if);assert(sta
 assert(h.setHTMode(true)==0);assert(h.confirmHTMode()==0&&!state.htTrialDeadline);
 uptime+=120000000000ULL;ItlBE201::watchdog(&h.com.ic_ac.ac_if);assert(state.htEnabled);
 assert(h.setHTMode(false)==0&&!state.htEnabled);unsigned count=h.requests;assert(h.setHTMode(false)==0&&h.requests==count);
-puts("PASS actual HT trial/switch/watchdog: busy rejection, automatic legacy fallback despite authorization, explicit confirmation and no redundant restart");}
+// Reproduce automatic 2.4 GHz cancellation leaving an HT40 deadline armed.
+assert(h.setHTMode(true)==0);assert(h.confirmHTMode()==0);
+assert(h.setWidthMode(true)==0&&state.width40Enabled&&state.htTrialDeadline);
+state.width40Enabled=false;state.bss.channel=1;
+assert(h.setWidthMode(false)==0&&!state.htTrialDeadline);
+uptime+=120000000000ULL;ItlBE201::watchdog(&h.com.ic_ac.ac_if);assert(state.htEnabled);
+assert(h.setWidthMode(true)==kIOReturnUnsupported&&!state.width40Enabled);
+state.bss.channel=124;assert(h.setWidthMode(true)==0);
+state.scanning=true;uptime=state.htTrialDeadline;ItlBE201::watchdog(&h.com.ic_ac.ac_if);
+assert(state.htTrialDeadline&&state.width40Enabled&&state.htEnabled);
+state.scanning=false;ItlBE201::watchdog(&h.com.ic_ac.ac_if);
+assert(!state.htTrialDeadline&&!state.width40Enabled&&!state.htEnabled);
+puts("PASS width restoration after automatic narrowing, unsupported-band rejection, busy watchdog retry; HT trial/switch/watchdog: busy rejection, automatic legacy fallback despite authorization, explicit confirmation and no redundant restart");}
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'trial.cpp';p.write_text(pre+methods+watchdog+main);exe=Path(d)/'trial'

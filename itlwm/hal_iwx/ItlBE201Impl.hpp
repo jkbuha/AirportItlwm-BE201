@@ -925,7 +925,12 @@ IOReturn ItlBE201::setWidthMode(bool enabled){
     return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto c=static_cast<Change*>(argument);auto self=c->self;auto s=self->state;
         if(s->transitioning || s->scanning || s->pendingTransition)return kIOReturnBusy;
-        if(s->width40Enabled==c->enabled)return kIOReturnSuccess;
+        if(s->width40Enabled==c->enabled){
+            // AUTH may already have cancelled HT40 after selecting 2.4 GHz.
+            // An explicit width20 restore must still cancel the old deadline.
+            if(!c->enabled){s->htTrialDeadline=0;s->publish();}
+            return kIOReturnSuccess;
+        }
         if(c->enabled && (!s->htEnabled || !s->nvm40Channels || s->bss.channel<=14))return kIOReturnUnsupported;
         s->width40Enabled=c->enabled;s->configureChannels();
         uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
