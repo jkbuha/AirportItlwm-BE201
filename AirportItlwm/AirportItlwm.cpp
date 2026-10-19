@@ -651,6 +651,11 @@ void AirportItlwm::free()
 IOReturn AirportItlwm::setProperties(OSObject *properties)
 {
     auto dictionary=OSDynamicCast(OSDictionary,properties);
+    if(dictionary && dictionary->getObject("BE201Width40Enabled")){
+        auto value=dictionary->getObject("BE201Width40Enabled");auto native=OSDynamicCast(ItlBE201,fHalService);
+        if(!native || (value!=kOSBooleanTrue && value!=kOSBooleanFalse))return kIOReturnBadArgument;
+        return native->setWidthMode(value==kOSBooleanTrue);
+    }
     if(dictionary && dictionary->getObject("BE201RXBAEnabled")){
         auto value=dictionary->getObject("BE201RXBAEnabled");auto native=OSDynamicCast(ItlBE201,fHalService);
         if(!native || (value!=kOSBooleanTrue && value!=kOSBooleanFalse))return kIOReturnBadArgument;

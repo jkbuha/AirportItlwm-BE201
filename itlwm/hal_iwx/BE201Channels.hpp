@@ -26,4 +26,16 @@ inline unsigned nvmLegacyProfile(const uint8_t *nvm,size_t bytes,unsigned channe
  if(channel<14 && !(sku&1))return 0;
  return nvm32(nvm+28+4*index);
 }
+// Linux high-band NVM channel pairs alternate HT40+ and HT40-. Both
+// constituent 20MHz channels must be valid and explicitly permit 20/40MHz.
+inline unsigned nvm40Offset(const uint8_t *nvm,size_t bytes,unsigned channel){
+ unsigned index=legacyNvmIndex(channel);if(channel<=14 || index>=LegacyNvmCount)return 0;
+ unsigned offset=((index-14)&1)?3:1;
+ unsigned other=offset==1?channel+4:channel-4;
+ const unsigned required=1U|(1U<<8)|(1U<<9);
+ if((nvmLegacyProfile(nvm,bytes,channel)&required)!=required ||
+    (nvmLegacyProfile(nvm,bytes,other)&required)!=required)return 0;
+ return offset;
+}
+
 }

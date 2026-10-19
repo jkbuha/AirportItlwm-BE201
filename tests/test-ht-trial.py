@@ -16,7 +16,7 @@ uint64_t uptime=100;void clock_get_uptime(uint64_t*p){*p=uptime;}void absoluteti
 struct IC{struct{_ifnet ac_if;}ic_ac;};
 void ieee80211_watchdog(_ifnet*){}
 struct BE201Log{template<class...T>static void append(const char*,T...) {}};
-struct State{bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,authorized=false;
+struct State{bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false;
  uint64_t htTrialDeadline=0;unsigned configured=0,published=0;struct{struct{bool enabled=false;}ht;}bss;
  void configureChannels(){++configured;}void publish(){++published;}void publishLog(){}
 };

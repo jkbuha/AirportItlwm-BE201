@@ -24,6 +24,7 @@ public:
     IOReturn setTransmitTest(unsigned);
     IOReturn setReceiveAggregation(bool);
     IOReturn setHTMode(bool);
+    IOReturn setWidthMode(bool enabled);
     IOReturn confirmHTMode();
     unsigned getDataRateHalfMbps();
     void detach(IOPCIDevice *) override;

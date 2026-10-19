@@ -13,9 +13,9 @@ inline bool tlcConfig(TlcConfigV6 &out,uint16_t rates,unsigned chains,const be20
  out.maxMpdu=2304;
  if(ht){if(!ht->valid())return false;if(ht->enabled){
   if(ht->mcs[1] && chains!=3)return false;
-  out.mode=1;out.htRates[0][0]=ht->mcs[0];out.htRates[1][0]=ht->mcs[1];out.sgi=ht->sgi?1:0;
+  out.width=uint8_t(ht->width);out.mode=1;out.htRates[0][0]=ht->mcs[0];out.htRates[1][0]=ht->mcs[1];out.sgi=uint8_t((ht->sgi?(1U<<ht->width):0)|(ht->sgi20?1U:0));
  }}
- return true; // 20MHz only; no aggregation, zero TXOP limit
+ return true; // HT20/40 only; no TX aggregation, zero TXOP limit
 }
 inline bool firmwareCommandVersion(View image,unsigned command,unsigned group,unsigned &version){
  if(image.size<88)return false;for(size_t pos=88;pos<image.size;){if(image.size-pos<8)return false;

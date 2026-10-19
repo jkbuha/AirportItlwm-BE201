@@ -2,11 +2,12 @@
 #pragma once
 namespace be201_airport {
 struct Ht20Profile {
-    bool enabled=false,sgi=false,mimoProtection=false;
+    bool enabled=false,sgi=false,mimoProtection=false,sgi20=false;
+    unsigned width=0,control=0;
     unsigned mcs[2]{},ampduFactor=0,ampduDensity=0;
     bool valid() const {
-        if(!enabled)return !sgi && !mimoProtection && !mcs[0] && !mcs[1] && !ampduFactor && !ampduDensity;
-        return mcs[0] && !(mcs[0]&~255U) && !(mcs[1]&~255U) && ampduFactor<=3 && ampduDensity<=7;
+        if(!enabled)return !sgi && !mimoProtection && !mcs[0] && !mcs[1] && !ampduFactor && !ampduDensity && !width && !control && !sgi20;
+        return width<=1 && (width? (control==0 || control==4):(!control && !sgi20)) && mcs[0] && !(mcs[0]&~255U) && !(mcs[1]&~255U) && ampduFactor<=3 && ampduDensity<=7;
     }
 };
 inline Ht20Profile ht20Profile(const unsigned char *peerMcs,unsigned streams,unsigned caps,unsigned ampdu){
@@ -16,6 +17,13 @@ inline Ht20Profile ht20Profile(const unsigned char *peerMcs,unsigned streams,uns
     p.mcs[1]=(streams==2 && smps!=0 && smps!=2)?peerMcs[1]:0;
     p.mimoProtection=smps==1 && p.mcs[1];p.sgi=bool(caps&0x20);
     p.ampduFactor=ampdu&3;p.ampduDensity=(ampdu>>2)&7;return p;
+}
+// NVM eligibility is supplied by nvm40Offset; AP operation must agree.
+inline Ht20Profile widen40(Ht20Profile p,unsigned caps,unsigned operation,unsigned permittedOffset){
+ unsigned offset=operation&3;
+ if(!p.enabled || !p.valid() || p.width || !(caps&2) || !(operation&4) ||
+    (offset!=1 && offset!=3) || offset!=permittedOffset)return p;
+ p.width=1;p.control=offset==1?0:4;p.sgi20=p.sgi;p.sgi=bool(caps&64);return p;
 }
 // rate_n_flags HT v2/v3 share format/width/GI. Distinguish their NSS bits;
 // reject ambiguous/reserved low bits rather than inventing a stream count.
@@ -27,4 +35,14 @@ inline bool ht20Rate(unsigned rate,unsigned &mcs,unsigned &halfMbps){
     if(rate&(1U<<20))halfMbps=(halfMbps*10+4)/9;
     return true;
 }
+inline bool htRate(unsigned rate,unsigned &mcs,unsigned &halfMbps){
+ unsigned width=(rate>>11)&7;
+ if(width==0)return ht20Rate(rate,mcs,halfMbps);
+ if(width!=1 || !ht20Rate(rate&~(7U<<11),mcs,halfMbps))return false;
+ const unsigned values[]={27,54,81,108,162,216,243,270};
+ halfMbps=values[rate&7]*(mcs>=8?2:1);
+ if(rate&(1U<<20))halfMbps=(halfMbps*10+4)/9;
+ return true;
+}
+
 }
