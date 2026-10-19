@@ -58,6 +58,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned foreignLinkFrames=0;
 
     unsigned lastDataRate=0;
+    unsigned rxBAPreAdvances=0;
     unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAAMSDUDrops=0,rxBAMatched=0;
     unsigned rxDataRate=0,rxDataHT=0,rxDataOther=0,rxMCS[16]{};uint64_t rxDataBytes=0;
     unsigned rxDropSamples=0;
@@ -113,7 +114,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage77");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage78");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -156,6 +157,14 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         unsigned baCount=0;for(unsigned i=0;i<16;++i)if(rxBAIds[i])++baCount;
         controller->setProperty("BE201RXBAActive",baCount,32);
         controller->setProperty("BE201RXBAGapTimeouts",ic()->ic_stats.is_ht_rx_ba_window_gap_timeout,32);
+        controller->setProperty("BE201RXBAPreAdvances",rxBAPreAdvances,32);
+        controller->setProperty("BE201RXBABelowWindow",ic()->ic_stats.is_ht_rx_frame_below_ba_winstart,32);
+        controller->setProperty("BE201RXBAAboveWindow",ic()->ic_stats.is_ht_rx_frame_above_ba_winend,32);
+        controller->setProperty("BE201RXBANoBuffer",ic()->ic_stats.is_ht_rx_ba_no_buf,32);
+        controller->setProperty("BE201RXBAWindowJumps",ic()->ic_stats.is_ht_rx_ba_window_jump,32);
+        controller->setProperty("BE201RXBAFrameLost",ic()->ic_stats.is_ht_rx_ba_frame_lost,32);
+        controller->setProperty("BE201RXCCMPReplays",ic()->ic_stats.is_ccmp_replays,32);
+        controller->setProperty("BE201RXCCMPDecryptErrors",ic()->ic_stats.is_ccmp_dec_errs,32);
         controller->setProperty("BE201TXWindow",txWindow,32);controller->setProperty("BE201HTNormalQoSEnabled",htNormalQoS);
         controller->setProperty("BE201PeerQoS",bool(ic()->ic_bss && (ic()->ic_bss->ni_flags&IEEE80211_NODE_QOS)));
         controller->setProperty("BE201HTEnabled",htEnabled);
@@ -383,6 +392,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             }
             unsigned baid=127,nssn=0,tid=16;bool drop=false;
             if(self->rxBAEnabled && parsed && view.hardwareCcmp && (view.header[0]&0x80) &&
+               !(view.header[0]&0x40) && !(view.header[4]&1) &&
                (be201::le16(view.header)&0x300)==0x200 && !memcmp(view.header+10,self->bss.peer,6)){
                 unsigned reorder=be201::le32(value->record+16);baid=(reorder>>24)&127;nssn=reorder&4095;
                 tid=view.header[24]&15;
@@ -398,6 +408,16 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 }else baid=127;
             }
             self->receiving=true;mbuf_list frames;ml_init(&frames);
+            if(!drop && baid<32){
+                auto ba=&self->ic()->ic_bss->ni_rx_ba[tid];unsigned target=0;
+                unsigned sn=be201::le16(view.header+22)>>4;
+                // The firmware NSSN is authoritative about an already-advanced
+                // window. Admit this frame only after releasing earlier slots.
+                if(ba->ba_state==IEEE80211_BA_AGREED && ba->ba_buf &&
+                   BE201RxBA::preAdvance(ba->ba_winstart,ba->ba_winsize,sn,nssn,target)){
+                    self->releaseRxBA(baid,target,tid,&frames);++self->rxBAPreAdvances;
+                }
+            }
             if(!drop && be201ReceiveIntoNet80211(self->hal->getController(),self->ic(),value->record,value->bytes,value->info,&frames))++self->rxFrames;
             if(!drop && baid<32)self->releaseRxBA(baid,nssn,tid,&frames);
             if(audited){

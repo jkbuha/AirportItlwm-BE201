@@ -3,15 +3,22 @@
 #include <stdio.h>
 #include <string.h>
 int main(int argc,char **argv){
- if(argc!=2 || (strcmp(argv[1],"ht")&&strcmp(argv[1],"legacy")&&strcmp(argv[1],"confirm")&&strcmp(argv[1],"1")&&strcmp(argv[1],"32"))){fprintf(stderr,"Usage: phy-control ht|legacy|confirm|1|32\n");return 1;}
+ if(argc!=2 || (strcmp(argv[1],"ht")&&strcmp(argv[1],"legacy")&&strcmp(argv[1],"confirm")&&strcmp(argv[1],"1")&&strcmp(argv[1],"32")&&strcmp(argv[1],"window1")&&strcmp(argv[1],"window4")&&strcmp(argv[1],"window32")&&strcmp(argv[1],"qoson")&&strcmp(argv[1],"qosoff")&&strcmp(argv[1],"rxbaon")&&strcmp(argv[1],"rxbaoff"))){fprintf(stderr,"Usage: phy-control ht|legacy|confirm|1|32|window1|window4|window32|qoson|qosoff|rxbaon|rxbaoff\n");return 1;}
  io_iterator_t it=0;kern_return_t rc=IOServiceGetMatchingServices(kIOMainPortDefault,IOServiceMatching("AirportItlwm"),&it);if(rc)return 2;
  io_service_t service;int found=0;
  while((service=IOIteratorNext(it))){
   CFTypeRef version=IORegistryEntryCreateCFProperty(service,CFSTR("BE201IntegrationVersion"),kCFAllocatorDefault,0);
-  if(version&&CFEqual(version,CFSTR("native-airport-stage64"))){
+  if(version&&(CFEqual(version,CFSTR("native-airport-stage74"))||CFEqual(version,CFSTR("native-airport-stage75"))||CFEqual(version,CFSTR("native-airport-stage76"))||CFEqual(version,CFSTR("native-airport-stage77"))||CFEqual(version,CFSTR("native-airport-stage78")))){
    CFStringRef key=CFSTR("BE201HTEnabled");CFTypeRef value=!strcmp(argv[1],"ht")?kCFBooleanTrue:kCFBooleanFalse;CFNumberRef number=NULL;
    if(!strcmp(argv[1],"confirm")){key=CFSTR("BE201HTConfirm");value=kCFBooleanTrue;}
    if(!strcmp(argv[1],"1")||!strcmp(argv[1],"32")){int limit=!strcmp(argv[1],"1")?1:32;key=CFSTR("BE201RXBatchLimit");number=CFNumberCreate(kCFAllocatorDefault,kCFNumberIntType,&limit);value=number;}
+   if(!strcmp(argv[1],"window1")||!strcmp(argv[1],"window4")||!strcmp(argv[1],"window32")||!strcmp(argv[1],"qoson")||!strcmp(argv[1],"qosoff")){
+    int n=!strcmp(argv[1],"window1")?1:!strcmp(argv[1],"window4")?4:!strcmp(argv[1],"window32")?32:!strcmp(argv[1],"qoson")?101:100;
+    key=CFSTR("BE201TXTest");number=CFNumberCreate(kCFAllocatorDefault,kCFNumberIntType,&n);value=number;
+   }
+   if(!strcmp(argv[1],"rxbaon")||!strcmp(argv[1],"rxbaoff")){
+    key=CFSTR("BE201RXBAEnabled");value=!strcmp(argv[1],"rxbaon")?kCFBooleanTrue:kCFBooleanFalse;
+   }
    const void *keys[]={key},*values[]={value};CFDictionaryRef request=CFDictionaryCreate(kCFAllocatorDefault,keys,values,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
    rc=IORegistryEntrySetCFProperties(service,request);CFRelease(request);if(number)CFRelease(number);found=1;
    printf("PHY control %s: result=0x%x\n",argv[1],rc);
@@ -19,5 +26,5 @@ int main(int argc,char **argv){
   }
   if(version)CFRelease(version);IOObjectRelease(service);
  }
- IOObjectRelease(it);if(!found){fprintf(stderr,"Stage64 is not loaded.\n");return 3;}return rc?4:0;
+ IOObjectRelease(it);if(!found){fprintf(stderr,"A supported stage74–78 driver is not loaded.\n");return 3;}return rc?4:0;
 }

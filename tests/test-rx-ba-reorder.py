@@ -58,7 +58,30 @@ int main(){ieee80211com ic;ieee80211_node n;ieee80211_ba_buf buffer[64];n.ni_rx_
  ieee80211_ba_move_window(&ic,&n,0,3,&list);assert(lastPN==104&&ic.ic_stats.is_ht_rx_ba_frame_lost==1);
  input(3,103);assert(replays==1&&lastPN==104&&n.ni_rx_ba[0].ba_gapwait==0);
  assert(!BE201RxBA::forward(n.ni_rx_ba[0].ba_winstart,1));
- assert(freed==6);puts("PASS actual net80211 reorder: sequence wrap/out-of-order delivery before PN check, duplicate discard, NSSN gap release, metadata preserved, replay still rejected");}
+ assert(freed==6);
+ for(unsigned start: {0U,1U,4090U})for(unsigned window: {1U,4U,16U,64U})for(unsigned jump: {window,2*window+1,500U}){
+  for(unsigned fixed: {0U,1U}){
+   ieee80211com test;ieee80211_node peer;ieee80211_ba_buf slots[64];auto &ba=peer.ni_rx_ba[0];ba.ba_buf=slots;
+   ba.ba_winstart=start;ba.ba_winsize=window;ba.ba_winend=(start+window-1)&4095;
+   unsigned sn=(start+jump)&4095,nssn=(sn+1)&4095,target=0;uint64_t priorPN=lastPN;
+   if(fixed){assert(BE201RxBA::preAdvance(start,window,sn,nssn,target)&&target==sn);ieee80211_ba_move_window(&test,&peer,0,target,&list);}
+   auto packet=new Packet;packet->pn=priorPN+1;packet->header.i_seq[0]=sn<<4;packet->header.i_seq[1]=sn>>4;
+   ieee80211_rxinfo meta{0x40};ieee80211_input_ba(&test,packet,&peer,0,&meta,&list);
+   ieee80211_ba_move_window(&test,&peer,0,nssn,&list);
+   if(fixed)assert(lastPN==priorPN+1&&!test.ic_stats.is_ht_rx_frame_above_ba_winend);
+   else if(jump>=2*window)assert(lastPN==priorPN&&test.ic_stats.is_ht_rx_frame_above_ba_winend==1);
+   else assert(lastPN==priorPN+1);
+  }
+ }
+ unsigned target=9999;
+ for(unsigned start=0;start<4096;++start){
+  for(unsigned distance: {0U,1U,63U})assert(!BE201RxBA::preAdvance(start,64,(start+distance)&4095,(start+distance+1)&4095,target));
+  assert(!BE201RxBA::preAdvance(start,64,(start-1)&4095,(start+1)&4095,target));
+  assert(!BE201RxBA::preAdvance(start,64,(start+100)&4095,(start-1)&4095,target));
+  assert(BE201RxBA::preAdvance(start,64,(start+100)&4095,(start+80)&4095,target)&&target==((start+80)&4095));
+ }
+ puts("PASS actual receive-window regression: old path loses current frame on large jumps; pre-admission NSSN alignment preserves it, sequence wrap and replay guard remain intact");
+ puts("PASS actual net80211 reorder: sequence wrap/out-of-order delivery before PN check, duplicate discard, NSSN gap release, metadata preserved, replay still rejected");}
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'t.cpp';p.write_text(fixture);exe=Path(d)/'t'

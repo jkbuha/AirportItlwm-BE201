@@ -16,6 +16,16 @@ struct BE201RxBA {
  }
  static bool reply(const unsigned char*p,unsigned bytes,unsigned &id){if(!p || bytes!=4 || le32(p)>=32)return false;id=le32(p);return true;}
  static bool forward(unsigned from,unsigned to){unsigned n=(to-from)&4095;return n && n<2048;}
+ // Align software before admission when firmware has already advanced beyond
+ // our receive window. Cap the pre-release at this MPDU's sequence; applying
+ // NSSN=SN+1 first would discard the very frame we are about to admit.
+ static bool preAdvance(unsigned start,unsigned window,unsigned sn,unsigned nssn,unsigned &target){
+  if(start>4095 || sn>4095 || nssn>4095 || !window || window>64)return false;
+  unsigned frameDistance=(sn-start)&4095,releaseDistance=(nssn-start)&4095;
+  if(frameDistance<window || frameDistance>=2048 || !releaseDistance || releaseDistance>=2048)return false;
+  target=(start+(frameDistance<releaseDistance?frameDistance:releaseDistance))&4095;
+  return true;
+ }
  struct Release {unsigned id=127,nssn=0,station=1,tid=16;};
  static bool release(unsigned opcode,const unsigned char*p,unsigned bytes,Release&out){
   if(!p)return false;Release v{};

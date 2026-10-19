@@ -20,3 +20,6 @@ helper are distributed with the driver under GPL-2.0.
 No OpenCore config.plist, SMBIOS identities, EFI backups, SSIDs, Wi-Fi keys,
 private keys, or machine diagnostic captures are included. Test MAC addresses
 are synthetic. Native startup reads the permanent MAC from firmware; the placeholder stays zero.
+
+Stage78 window-admission work also references the retained Iwx reorder path and
+Linux iwlwifi mvm/rxmq.c (GPL-2.0 OR BSD-3-Clause notices retained upstream).
