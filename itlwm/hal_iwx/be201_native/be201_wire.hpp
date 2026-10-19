@@ -36,20 +36,22 @@ inline bool macAddress(uint32_t a,uint32_t b,uint8_t out[6]){
  out[0]=uint8_t(a>>24);out[1]=uint8_t(a>>16);out[2]=uint8_t(a>>8);out[3]=uint8_t(a);out[4]=uint8_t(b>>8);out[5]=uint8_t(b);
  unsigned any=0;for(unsigned i=0;i<6;++i)any|=out[i];return any&&!(out[0]&1);
 }
-inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint8_t mac[6],bool associated=false){
+inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint8_t mac[6],bool associated=false,unsigned selected=0,unsigned dwell=110){
+ if((dwell!=110 && dwell!=220) || (selected && !(be201_airport::nvmLegacyProfile(nvm.data,nvm.size,selected)&1)))return false;
  NvmInfo info;if(!nvmInfo(nvm,info)||!info.channels)return false;
  memset(&s,0,sizeof(s));s.ooc_priority=6;
  auto &p=s.scan_params; p.general_params.flags=0x846; // FORCE_PASSIVE/PASS_ALL/ALL_RX/ITER_COMPLETE
  p.general_params.active_dwell[0]=10;p.general_params.active_dwell[1]=10;
- p.general_params.passive_dwell[0]=110;p.general_params.passive_dwell[1]=110;
+ p.general_params.passive_dwell[0]=uint8_t(dwell);p.general_params.passive_dwell[1]=uint8_t(dwell);
  p.general_params.adwell_default_2g=2;p.general_params.adwell_default_5g=8;p.general_params.adwell_default_social_chn=10;
  p.general_params.adwell_max_budget=300;p.general_params.scan_priority=6;
  // Linux mld scan.c uses MILD timing under traffic: return to the AP between
  // passive channel dwells. Unassociated scans retain the original full sweep.
- if(associated){p.general_params.max_out_of_time[0]=120;p.general_params.suspend_time[0]=120;}
+ if(associated){p.general_params.max_out_of_time[0]=dwell==220?240:120;p.general_params.suspend_time[0]=120;}
 
  for(unsigned index=0;index<be201_airport::LegacyNvmCount;++index){
   unsigned ch=be201_airport::LegacyNvmChannels[index];
+  if(selected && ch!=selected)continue;
   if(!(be201_airport::nvmLegacyProfile(nvm.data,nvm.size,ch)&1))continue;
   if(p.channel_params.count>=SCAN_MAX_NUM_CHANS_V4)return false;
   auto &c=p.channel_params.channel_config[p.channel_params.count++];

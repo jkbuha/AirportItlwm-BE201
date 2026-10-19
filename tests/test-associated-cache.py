@@ -15,7 +15,7 @@ uint64_t now=100000000000ULL;
 void clock_get_uptime(uint64_t*t){*t=now;}
 void absolutetime_to_nanoseconds(uint64_t t,uint64_t*out){*out=t;}
 struct Timer{unsigned calls=0;void setTimeoutMS(unsigned){++calls;}};
-struct State{bool readyFlag=true,associated=true,authorized=true,pendingBackground=false;unsigned cacheScanRequests=0,roamScanRequests=0,cacheScanReused=0,published=0;uint64_t lastScanCompletedNs=90000000000ULL;Timer timer,*transitionTimer=&timer;void publish(){++published;}};
+struct State{struct {bool enabled=false;}survey;bool readyFlag=true,associated=true,authorized=true,pendingBackground=false;unsigned cacheScanRequests=0,roamScanRequests=0,cacheScanReused=0,published=0;uint64_t lastScanCompletedNs=90000000000ULL;Timer timer,*transitionTimer=&timer;void publish(){++published;}};
 struct ieee80211com{void*ic_softc;unsigned ic_flags=1;int ic_state=4;void*ic_bss=this;bool healthy=true;bool(*ic_node_checkrssi)(ieee80211com*,void*)=[](ieee80211com*c,void*){return c->healthy;};};
 struct ItlBE201{State*state;static int backgroundScan(ieee80211com*);};
 '''+method+r'''
@@ -25,6 +25,7 @@ int main(){
  // Repeated UI/cache refreshes reuse the completed cache, never schedule hardware.
  for(unsigned n=0;n<100;++n)assert(ItlBE201::backgroundScan(&ic)==EBUSY);
  assert(s.cacheScanReused==101&&!s.timer.calls);
+ s.survey.enabled=true;assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground&&s.timer.calls==1);s.survey.enabled=false;s.pendingBackground=false;s.timer.calls=0;
  // Genuine roaming and weak cache requests must not be starved.
  ic.ic_flags=0;assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground&&s.roamScanRequests==1);
  s.pendingBackground=false;ic.ic_flags=1;ic.healthy=false;

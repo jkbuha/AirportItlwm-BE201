@@ -7,6 +7,7 @@
 #include "BE201RxBA.hpp"
 #include "BE201LegacyRate.hpp"
 #include "BE201ScanFrame.hpp"
+#include "BE201ScanSurvey.hpp"
 #include <IOKit/IOTimerEventSource.h>
 #include <libkern/zlib.h>
 #include "be201_native/firmware106.inc"
@@ -21,6 +22,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     BE201AirportKeyAdapter keys;
     BE201KeyState keyState;
     be201_airport::BeaconRateCache beaconRates;
+    BE201ScanSurvey survey{};uint64_t surveyDeadline=0;
     IOSimpleLock *txLock=nullptr;
     be201_airport::TxQueue management, data;
     be201_airport::TxQueue::Frame frameWorkspace{};
@@ -128,7 +130,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage80");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage81");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -182,6 +184,20 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201TXWindow",txWindow,32);controller->setProperty("BE201HTNormalQoSEnabled",htNormalQoS);
         controller->setProperty("BE201PeerQoS",bool(ic()->ic_bss && (ic()->ic_bss->ni_flags&IEEE80211_NODE_QOS)));
         controller->setProperty("BE201HTEnabled",htEnabled);
+        controller->setProperty("BE201ScanSurveyEnabled",survey.enabled);
+        controller->setProperty("BE201ScanSurveyChannel",survey.channel,32);
+        controller->setProperty("BE201ScanSurveyLongDwell",survey.longDwell);
+        controller->setProperty("BE201ScanSurveySamples",survey.count,32);
+        if(survey.enabled || survey.count){
+            controller->setProperty("BE201ScanRXChannels",survey.raw,sizeof(survey.raw));
+            controller->setProperty("BE201ScanValidChannels",survey.valid,sizeof(survey.valid));
+            controller->setProperty("BE201ScanBeaconChannels",survey.beacons,sizeof(survey.beacons));
+            controller->setProperty("BE201ScanRawSamples",survey.samples,sizeof(survey.samples));
+        }
+        controller->setProperty("BE201RXBadChannel",ic()->ic_stats.is_rx_badchan,32);
+        controller->setProperty("BE201RXChannelMismatch",ic()->ic_stats.is_rx_chanmismatch,32);
+        controller->setProperty("BE201RXShortElement",ic()->ic_stats.is_rx_elem_toosmall,32);
+        controller->setProperty("BE201RXManagementDiscard",ic()->ic_stats.is_rx_mgtdiscard,32);
         controller->setProperty("BE201Width40Enabled",width40Enabled);
         controller->setProperty("BE201WidthTrialPeerPinned",widthPeer.active);
         controller->setProperty("BE201NVMHT40Channels",nvm40Channels,32);
@@ -365,6 +381,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             uint64_t stamp,timestamp;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&timestamp);
             self->beaconRates.observe(value->record,value->bytes,timestamp);
             BE201RxView view{};bool parsed=BE201RxView::parse(value->record,value->bytes,view);
+            self->survey.observe(value->record,value->bytes,parsed);
             if(!parsed)++self->rxRejected;
             if(parsed && self->associated && self->ic()->ic_state==IEEE80211_S_RUN &&
                be201ForeignScanFrame(view.header,view.headerBytes,self->bss.peer)){
@@ -579,7 +596,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         auto request=static_cast<be201_scan::iwl_scan_req_umac_v18*>(IOMalloc(sizeof(be201_scan::iwl_scan_req_umac_v18)));
         if(!request)return ENOMEM;
         scanAssociated=associated && authorized && ic()->ic_state==IEEE80211_S_RUN;
-        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated);
+        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110);
         if(valid){++scanRequests;if(scanAssociated)++associatedScanRequests;
             BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u\n",
                 scanAssociated,request->scan_params.channel_params.count,
@@ -879,6 +896,10 @@ void ItlBE201::watchdog(struct _ifnet *ifp){
     auto self=static_cast<ItlBE201*>(ifp->if_softc);if(!self->state)return;
     self->getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto self=static_cast<ItlBE201*>(argument);if(!self->state->closing)ieee80211_watchdog(&self->com.ic_ac.ac_if);
+        if(self->state->surveyDeadline){
+            uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
+            if(now>=self->state->surveyDeadline){self->state->survey.stop();self->state->surveyDeadline=0;}
+        }
         if(self->state->htTrialDeadline){
             uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
             if(now>=self->state->htTrialDeadline){
@@ -897,7 +918,7 @@ int ItlBE201::backgroundScan(ieee80211com *ic){
     uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
     // EBUSY leaves F_BGSCAN clear; Airport's existing completion callback
     // returns cached results. Never defer genuine roaming or weak-link scans.
-    if(cache && state->associated && state->authorized && ic->ic_state==IEEE80211_S_RUN &&
+    if(!state->survey.enabled && cache && state->associated && state->authorized && ic->ic_state==IEEE80211_S_RUN &&
        ic->ic_bss && ic->ic_node_checkrssi(ic,ic->ic_bss) && state->lastScanCompletedNs &&
        now>=state->lastScanCompletedNs && now-state->lastScanCompletedNs<30000000000ULL){
         ++state->cacheScanReused;state->publish();return EBUSY;
@@ -929,6 +950,24 @@ IOReturn ItlBE201::confirmHTMode(){
 }
 unsigned ItlBE201::getDataRateHalfMbps(){return state?state->lastDataRate:0;}
 int ItlBE201::getTxNSS(){return state && state->bss.ht.enabled && com.ic_bss ? com.ic_bss->ni_txmcs/8+1 : 1;}
+IOReturn ItlBE201::setScanSurvey(unsigned value){
+    if(!state || !state->readyFlag || state->closing)return kIOReturnNotReady;
+    struct Request{ItlBE201*self;unsigned value;} request{this,value};
+    return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+        auto r=static_cast<Request*>(argument);auto s=r->self->state;auto ic=&r->self->com;
+        if(!r->value){s->survey.stop();s->surveyDeadline=0;s->publish();return kIOReturnSuccess;}
+        unsigned ch=r->value&255;bool longer=bool(r->value&256);
+        if(r->value>511 || (longer && ch==255) || !ch ||
+           (ch!=255 && !(be201_airport::nvmLegacyProfile(s->nvm,sizeof(s->nvm),ch)&1)))return kIOReturnBadArgument;
+        if(!s->associated || !s->authorized || s->transitioning || s->scanning || s->pendingTransition ||
+           (ic->ic_flags&IEEE80211_F_BGSCAN) || s->width40Enabled)return kIOReturnBusy;
+        s->survey.reset(ch==255?0:ch,longer);
+        uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);s->surveyDeadline=now+30000000000ULL;
+        ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
+        if(!s->pendingBackground && !s->scanning){s->survey.stop();s->surveyDeadline=0;s->publish();return kIOReturnBusy;}
+        s->publish();return kIOReturnSuccess;
+    },&request);
+}
 IOReturn ItlBE201::setWidthMode(bool enabled){
     if(!state || !state->readyFlag || state->closing)return kIOReturnNotReady;
     struct Change{ItlBE201 *self;bool enabled;} change{this,enabled};
@@ -1010,7 +1049,7 @@ IOReturn ItlBE201::disable(IONetworkInterface *){
     if(!state || !state->workerBound)return kIOReturnSuccess;
     return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto self=static_cast<ItlBE201*>(argument);auto state=self->state;
-        ++state->disableCalls;state->width40Enabled=false;state->htTrialDeadline=0;state->releaseWidthPeer();state->clearRxBA();ml_purge(&state->rxBatch);state->closing=true;state->publish();
+        ++state->disableCalls;state->survey.stop();state->surveyDeadline=0;state->width40Enabled=false;state->htTrialDeadline=0;state->releaseWidthPeer();state->clearRxBA();ml_purge(&state->rxBatch);state->closing=true;state->publish();
         if(state->transitionTimer)state->transitionTimer->cancelTimeout();state->commands.stopAccepting();
         self->com.ic_ac.ac_if.if_flags&=~(IFF_UP|IFF_RUNNING);
         IOInterruptState saved=IOSimpleLockLockDisableInterrupt(state->txLock);state->management.stop();state->data.stop();IOSimpleLockUnlockEnableInterrupt(state->txLock,saved);

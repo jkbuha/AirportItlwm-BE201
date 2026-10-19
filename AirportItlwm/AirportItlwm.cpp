@@ -651,6 +651,11 @@ void AirportItlwm::free()
 IOReturn AirportItlwm::setProperties(OSObject *properties)
 {
     auto dictionary=OSDynamicCast(OSDictionary,properties);
+    if(dictionary && dictionary->getObject("BE201ScanSurvey")){
+        auto number=OSDynamicCast(OSNumber,dictionary->getObject("BE201ScanSurvey"));auto native=OSDynamicCast(ItlBE201,fHalService);
+        if(!number || !native || number->unsigned64BitValue()>511)return kIOReturnBadArgument;
+        return native->setScanSurvey(number->unsigned32BitValue());
+    }
     if(dictionary && dictionary->getObject("BE201Width40Enabled")){
         auto value=dictionary->getObject("BE201Width40Enabled");auto native=OSDynamicCast(ItlBE201,fHalService);
         if(!native || (value!=kOSBooleanTrue && value!=kOSBooleanFalse))return kIOReturnBadArgument;

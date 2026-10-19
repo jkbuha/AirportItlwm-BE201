@@ -25,6 +25,7 @@ public:
     IOReturn setReceiveAggregation(bool);
     IOReturn setHTMode(bool);
     IOReturn setWidthMode(bool enabled);
+    IOReturn setScanSurvey(unsigned value);
     IOReturn confirmHTMode();
     unsigned getDataRateHalfMbps();
     void detach(IOPCIDevice *) override;

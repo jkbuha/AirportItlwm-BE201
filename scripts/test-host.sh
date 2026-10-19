@@ -27,3 +27,5 @@ python3 tests/test-rx-ba-lifecycle.py
 python3 tests/test-rx-ccmp-padding.py
 
 python3 tests/test-startup-profile.py
+
+python3 tests/test-scan-survey-control.py
