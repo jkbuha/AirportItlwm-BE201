@@ -800,18 +800,28 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
     if (m == NULL) {
         XYLog("%s m==NULL!!\n", __FUNCTION__);
         ifp->netStat->outputErrors++;
-        ret = kIOReturnOutputDropped;
+        return kIOReturnOutputDropped;
     }
     if (!(mbuf_flags(m) & MBUF_PKTHDR) ){
         XYLog("%s pkthdr is NULL!!\n", __FUNCTION__);
         ifp->netStat->outputErrors++;
         freePacket(m);
-        ret = kIOReturnOutputDropped;
+        return kIOReturnOutputDropped;
     }
     if (mbuf_type(m) == MBUF_TYPE_FREE) {
         XYLog("%s mbuf is FREE!!\n", __FUNCTION__);
         ifp->netStat->outputErrors++;
-        ret = kIOReturnOutputDropped;
+        return kIOReturnOutputDropped;
+    }
+    // Apple supplicant output bypasses net80211's PAE sender. Hand control
+    // traffic to the driver's independent queue before ordinary backpressure.
+    auto ic = fHalService->get80211Controller();
+    ether_header_t ethernet{};
+    if (ic->ic_send_eapol && mbuf_pkthdr_len(m) >= sizeof(ethernet) &&
+        mbuf_copydata(m, 0, sizeof(ethernet), &ethernet) == 0 &&
+        ethernet.ether_type == htons(ETHERTYPE_PAE)) {
+        return ic->ic_send_eapol(ic, m) == 0 ?
+            kIOReturnOutputSuccess : kIOReturnOutputDropped;
     }
     if (!ifp->if_snd.queue->lockEnqueue(m)) {
         freePacket(m);

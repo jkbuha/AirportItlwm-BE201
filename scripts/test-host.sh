@@ -33,3 +33,5 @@ python3 tests/test-scan-survey-control.py
 python3 tests/test-firmware-reorder-control.py
 
 python3 tests/test-eapol-priority.py
+
+python3 tests/test-airport-control-port.py
