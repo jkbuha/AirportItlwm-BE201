@@ -81,6 +81,6 @@
 	<key>OSBundleRequired</key>
 	<string>Network-Root</string>
 	<key>BE201IntegrationVersion</key>
-	<string>native-airport-stage79</string>
+	<string>native-airport-stage80</string>
 </dict>
 </plist>

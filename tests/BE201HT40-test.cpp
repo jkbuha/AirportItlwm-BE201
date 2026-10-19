@@ -6,6 +6,16 @@
 #include "itlwm/hal_iwx/be201_native/be201_wire.hpp"
 using namespace be201_airport;
 int main(){
+ unsigned char desired[6]{},peer[]={2,0,0,0,0,1},otherPeer[]={2,0,0,0,0,2};bool pinned=false;
+ WidthTrialPeer trial;assert(trial.arm(pinned,desired,peer)&&pinned&&trial.matches(peer));
+ assert(!trial.arm(pinned,desired,peer));assert(trial.release(pinned,desired)&&!pinned&&!trial.active);
+ for(auto x:desired)assert(!x);
+ pinned=true;memcpy(desired,peer,6);assert(trial.arm(pinned,desired,peer));assert(trial.release(pinned,desired)&&pinned&&WidthTrialPeer::equal(desired,peer));
+ memcpy(desired,otherPeer,6);assert(!trial.arm(pinned,desired,peer));
+ pinned=false;assert(trial.arm(pinned,desired,peer));memcpy(desired,otherPeer,6);
+ assert(!trial.release(pinned,desired)&&pinned&&WidthTrialPeer::equal(desired,otherPeer));
+ pinned=false;assert(trial.arm(pinned,desired,peer));pinned=false;assert(!trial.release(pinned,desired)&&!pinned);
+ unsigned char invalid[6]{};assert(!trial.arm(pinned,desired,invalid));invalid[0]=1;assert(!trial.arm(pinned,desired,invalid));
  unsigned char nvm[488]{};nvm[7]=1;nvm[8]=3;nvm[12]=3;nvm[16]=3;nvm[24]=110;
  for(unsigned i=0;i<115;++i){nvm[28+i*4]=1;nvm[29+i*4]=3;}
  assert(nvm40Offset(nvm,sizeof(nvm),124)==1);assert(nvm40Offset(nvm,sizeof(nvm),128)==3);

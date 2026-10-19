@@ -69,11 +69,19 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned lastTxStatus=0,lastTxRetries=0,lastTxRate=0,authResponses=0,assocResponses=0,eapolRx=0,eapolTx=0,keyInstalls=0;
     int failure=0;
     unsigned chains=0,rxChains=0;
+    be201_airport::WidthTrialPeer widthPeer{};
     bool htEnabled=true,width40Enabled=false;unsigned nvm40Channels=0;uint64_t htTrialDeadline=0;
     be201_airport::Bss bss{};
     explicit State(ItlBE201 *owner):hal(owner){ml_init(&rxBatch);}
     IOCommandGate *gate(){return hal->getMainCommandGate();}
     ieee80211com *ic(){return &hal->com;}
+    void releaseWidthPeer(){
+        bool pinned=bool(ic()->ic_flags&IEEE80211_F_DESBSSID);
+        if(widthPeer.release(pinned,ic()->ic_des_bssid)){
+            if(pinned)ic()->ic_flags|=IEEE80211_F_DESBSSID;
+            else ic()->ic_flags&=~IEEE80211_F_DESBSSID;
+        }
+    }
     void configureChannels(){
         unsigned low=0,high=0;nvm40Channels=0;
         for(unsigned ch=1;ch<=IEEE80211_CHAN_MAX;++ch){
@@ -120,7 +128,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage79");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage80");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -175,6 +183,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201PeerQoS",bool(ic()->ic_bss && (ic()->ic_bss->ni_flags&IEEE80211_NODE_QOS)));
         controller->setProperty("BE201HTEnabled",htEnabled);
         controller->setProperty("BE201Width40Enabled",width40Enabled);
+        controller->setProperty("BE201WidthTrialPeerPinned",widthPeer.active);
         controller->setProperty("BE201NVMHT40Channels",nvm40Channels,32);
         controller->setProperty("BE201NegotiatedWidthMHz",associated && bss.ht.enabled?(bss.ht.width?40:20):20,32);
         controller->setProperty("BE201PHYControlPosition",programmedPhy.control,32);
@@ -622,8 +631,9 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         }
         if(next==IEEE80211_S_AUTH){
             if(width40Enabled && ic()->ic_bss && ic()->ic_bss->ni_chan &&
-               ieee80211_chan2ieee(ic(),ic()->ic_bss->ni_chan)<=14){
-                width40Enabled=false;configureChannels();
+               (ieee80211_chan2ieee(ic(),ic()->ic_bss->ni_chan)<=14 ||
+                !widthPeer.matches(ic()->ic_bss->ni_bssid))){
+                width40Enabled=false;htTrialDeadline=0;releaseWidthPeer();configureChannels();
             }
             if(!copyBss())return EINVAL;
             if(contextDirty){
@@ -903,7 +913,7 @@ IOReturn ItlBE201::setHTMode(bool enabled){
         auto change=static_cast<Change*>(argument);auto self=change->self;auto state=self->state;
         if(state->transitioning || state->scanning || state->pendingTransition)return kIOReturnBusy;
         if(state->htEnabled==change->enabled)return kIOReturnSuccess;
-        state->htEnabled=change->enabled;if(!change->enabled)state->width40Enabled=false;state->configureChannels();
+        state->htEnabled=change->enabled;if(!change->enabled){state->width40Enabled=false;state->releaseWidthPeer();}state->configureChannels();
         uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
         state->htTrialDeadline=change->enabled?now+60000000000ULL:0;
         state->publish();return newState(&self->com,IEEE80211_S_SCAN,-1)?kIOReturnError:kIOReturnSuccess;
@@ -928,10 +938,16 @@ IOReturn ItlBE201::setWidthMode(bool enabled){
         if(s->width40Enabled==c->enabled){
             // AUTH may already have cancelled HT40 after selecting 2.4 GHz.
             // An explicit width20 restore must still cancel the old deadline.
-            if(!c->enabled){s->htTrialDeadline=0;s->publish();}
+            if(!c->enabled){s->htTrialDeadline=0;s->releaseWidthPeer();s->publish();}
             return kIOReturnSuccess;
         }
-        if(c->enabled && (!s->htEnabled || !s->nvm40Channels || s->bss.channel<=14))return kIOReturnUnsupported;
+        if(c->enabled && (!s->htEnabled || !s->associated || !s->authorized ||
+           !be201_airport::nvm40Offset(s->nvm,sizeof(s->nvm),s->bss.channel)))return kIOReturnUnsupported;
+        if(c->enabled){
+            bool pinned=bool(self->com.ic_flags&IEEE80211_F_DESBSSID);
+            if(!s->widthPeer.arm(pinned,self->com.ic_des_bssid,s->bss.peer))return kIOReturnBusy;
+            self->com.ic_flags|=IEEE80211_F_DESBSSID;
+        }else s->releaseWidthPeer();
         s->width40Enabled=c->enabled;s->configureChannels();
         uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
         s->htTrialDeadline=c->enabled?now+60000000000ULL:0;
@@ -994,7 +1010,7 @@ IOReturn ItlBE201::disable(IONetworkInterface *){
     if(!state || !state->workerBound)return kIOReturnSuccess;
     return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto self=static_cast<ItlBE201*>(argument);auto state=self->state;
-        ++state->disableCalls;state->clearRxBA();ml_purge(&state->rxBatch);state->closing=true;state->publish();
+        ++state->disableCalls;state->width40Enabled=false;state->htTrialDeadline=0;state->releaseWidthPeer();state->clearRxBA();ml_purge(&state->rxBatch);state->closing=true;state->publish();
         if(state->transitionTimer)state->transitionTimer->cancelTimeout();state->commands.stopAccepting();
         self->com.ic_ac.ac_if.if_flags&=~(IFF_UP|IFF_RUNNING);
         IOInterruptState saved=IOSimpleLockLockDisableInterrupt(state->txLock);state->management.stop();state->data.stop();IOSimpleLockUnlockEnableInterrupt(state->txLock,saved);

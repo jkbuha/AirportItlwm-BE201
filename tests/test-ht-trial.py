@@ -9,16 +9,19 @@ a=s.index('void ItlBE201::watchdog(');b=s.index('int ItlBE201::ioctl(',a);watchd
 pre=r'''#include <cassert>
 #include <cstdint>
 #include <cstdio>
-using IOReturn=int;constexpr int kIOReturnNotReady=1,kIOReturnBusy=2,kIOReturnSuccess=0,kIOReturnError=3,kIOReturnUnsupported=4,IEEE80211_S_SCAN=1;
+#include "itlwm/hal_iwx/BE201HT.hpp"
+namespace be201_airport{inline unsigned nvm40Offset(const unsigned char*,unsigned,unsigned ch){return ch>14?1:0;}}
+using IOReturn=int;constexpr int kIOReturnNotReady=1,kIOReturnBusy=2,kIOReturnSuccess=0,kIOReturnError=3,kIOReturnUnsupported=4,IEEE80211_S_SCAN=1,IEEE80211_F_DESBSSID=1;
 struct OSObject{virtual ~OSObject()=default;};struct ItlBE201;
 struct _ifnet{void*if_softc;};
 struct Gate{template<class F>int runAction(F f,void*a){return f(nullptr,a,nullptr,nullptr,nullptr);}};
 uint64_t uptime=100;void clock_get_uptime(uint64_t*p){*p=uptime;}void absolutetime_to_nanoseconds(uint64_t x,uint64_t*p){*p=x;}
-struct IC{struct{_ifnet ac_if;}ic_ac;};
+struct IC{struct{_ifnet ac_if;}ic_ac;unsigned ic_flags=0;unsigned char ic_des_bssid[6]{};};
 void ieee80211_watchdog(_ifnet*){}
 struct BE201Log{template<class...T>static void append(const char*,T...) {}};
-struct State{bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false;
- uint64_t htTrialDeadline=0;unsigned nvm40Channels=28;unsigned configured=0,published=0;struct{unsigned channel=124;struct{bool enabled=false;}ht;}bss;
+struct State{bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
+ be201_airport::WidthTrialPeer widthPeer{};unsigned char nvm[488]{};void releaseWidthPeer(){widthPeer.active=false;}
+ uint64_t htTrialDeadline=0;unsigned nvm40Channels=28;unsigned configured=0,published=0;struct{unsigned char peer[6]={2,0,0,0,0,1};unsigned channel=124;struct{bool enabled=false;}ht;}bss;
  void configureChannels(){++configured;}void publish(){++published;}void publishLog(){}
 };
 struct ItlBE201:OSObject{State*state=nullptr;Gate gate;IC com;unsigned requests=0;
@@ -55,5 +58,5 @@ puts("PASS width restoration after automatic narrowing, unsupported-band rejecti
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'trial.cpp';p.write_text(pre+methods+watchdog+main);exe=Path(d)/'trial'
- subprocess.run(['c++','-std=c++17','-fsanitize=address,undefined',str(p),'-o',str(exe)],check=True)
+ subprocess.run(['c++','-std=c++17','-I'+str(r),'-fsanitize=address,undefined',str(p),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True)

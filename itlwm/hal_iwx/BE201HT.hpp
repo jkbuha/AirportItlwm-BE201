@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 #pragma once
 namespace be201_airport {
+// An opt-in width comparison must stay on the same peer. Restore the prior
+// BSSID selection only while we still own it; preserve later user AP choices.
+struct WidthTrialPeer {
+    bool active=false,previousPinned=false;
+    unsigned char previous[6]{},trial[6]{};
+    static bool equal(const unsigned char *a,const unsigned char *b){
+        for(unsigned i=0;i<6;++i)if(a[i]!=b[i])return false;return true;
+    }
+    bool matches(const unsigned char *peer)const{return active && equal(peer,trial);}
+    bool arm(bool &pinned,unsigned char desired[6],const unsigned char peer[6]){
+        unsigned any=0;for(unsigned i=0;i<6;++i)any|=peer[i];
+        if(active || !any || (peer[0]&1) || (pinned && !equal(desired,peer)))return false;
+        previousPinned=pinned;
+        for(unsigned i=0;i<6;++i){previous[i]=desired[i];trial[i]=peer[i];desired[i]=peer[i];}
+        pinned=active=true;return true;
+    }
+    bool release(bool &pinned,unsigned char desired[6]){
+        bool owned=active && pinned && equal(desired,trial);
+        if(owned){pinned=previousPinned;for(unsigned i=0;i<6;++i)desired[i]=previous[i];}
+        active=false;return owned;
+    }
+};
 struct Ht20Profile {
     bool enabled=false,sgi=false,mimoProtection=false,sgi20=false;
     unsigned width=0,control=0;
