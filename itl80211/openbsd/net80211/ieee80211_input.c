@@ -911,7 +911,7 @@ ieee80211_input_ba(struct ieee80211com *ic, mbuf_t m,
     ba->ba_buf[idx].rxi = *rxi;
     ba->ba_gapwait++;
 
-    if (ba->ba_buf[ba->ba_head].m == NULL && ba->ba_gapwait == 1)
+    if (!ba->ba_firmware_reorder && ba->ba_buf[ba->ba_head].m == NULL && ba->ba_gapwait == 1)
         timeout_add_msec(&ba->ba_gap_to, IEEE80211_BA_GAP_TIMEOUT);
     
     ieee80211_input_ba_flush(ic, ni, ba, ml);
@@ -981,7 +981,7 @@ ieee80211_input_ba_flush(struct ieee80211com *ic, struct ieee80211_node *ni,
     
     if (timeout_pending(&ba->ba_gap_to))
         timeout_del(&ba->ba_gap_to);
-    if (ba->ba_gapwait)
+    if (ba->ba_gapwait && !ba->ba_firmware_reorder)
         timeout_add_msec(&ba->ba_gap_to, IEEE80211_BA_GAP_TIMEOUT);
 }
 
@@ -1016,6 +1016,9 @@ ieee80211_input_ba_gap_timeout(void *arg)
     struct ieee80211com *ic = ni->ni_ic;
     int s, skipped;
     
+    /* A previously queued callback must not advance a firmware-owned window. */
+    if (ba->ba_firmware_reorder)
+        return;
     ic->ic_stats.is_ht_rx_ba_window_gap_timeout++;
     
     s = splnet();
@@ -3140,6 +3143,7 @@ ieee80211_recv_addba_req(struct ieee80211com *ic, mbuf_t m,
     timeout_set(&ba->ba_to, ieee80211_rx_ba_timeout, ba);
     timeout_set(&ba->ba_gap_to, ieee80211_input_ba_gap_timeout, ba);
     ba->ba_gapwait = 0;
+    ba->ba_firmware_reorder = false;
     ba->ba_winsize = bufsz;
     if (ba->ba_winsize == 0 || ba->ba_winsize > IEEE80211_BA_MAX_WINSZ)
         ba->ba_winsize = IEEE80211_BA_MAX_WINSZ;
@@ -3376,6 +3380,7 @@ ieee80211_recv_delba(struct ieee80211com *ic, mbuf_t m,
         timeout_del(&ba->ba_to);
         timeout_del(&ba->ba_gap_to);
         ba->ba_gapwait = 0;
+    ba->ba_firmware_reorder = false;
         
         if (ba->ba_buf != NULL) {
             /* free all MSDUs stored in reordering buffer */

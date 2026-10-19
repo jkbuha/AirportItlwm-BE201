@@ -19,7 +19,7 @@ uint64_t uptime=100;void clock_get_uptime(uint64_t*p){*p=uptime;}void absoluteti
 struct IC{struct{_ifnet ac_if;}ic_ac;unsigned ic_flags=0;unsigned char ic_des_bssid[6]{};};
 void ieee80211_watchdog(_ifnet*){}
 struct BE201Log{template<class...T>static void append(const char*,T...) {}};
-struct State{struct {bool enabled=false;void stop(){enabled=false;}}survey;uint64_t surveyDeadline=0;bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
+struct State{bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;void applyFirmwareReorder(bool enabled){firmwareReorder=enabled;reorderTrialDeadline=0;}struct {bool enabled=false;void stop(){enabled=false;}}survey;uint64_t surveyDeadline=0;bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
  be201_airport::WidthTrialPeer widthPeer{};unsigned char nvm[488]{};void releaseWidthPeer(){widthPeer.active=false;}
  uint64_t htTrialDeadline=0;unsigned nvm40Channels=28;unsigned configured=0,published=0;struct{unsigned char peer[6]={2,0,0,0,0,1};unsigned channel=124;struct{bool enabled=false;}ht;}bss;
  void configureChannels(){++configured;}void publish(){++published;}void publishLog(){}
@@ -32,6 +32,7 @@ struct ItlBE201:OSObject{State*state=nullptr;Gate gate;IC com;unsigned requests=
 main=r'''
 int main(){ItlBE201 h;State state;h.com.ic_ac.ac_if.if_softc=&h;
 assert(h.setHTMode(true)==kIOReturnNotReady);h.state=&state;
+state.firmwareReorder=true;state.reorderTrialDeadline=uptime;ItlBE201::watchdog(&h.com.ic_ac.ac_if);assert(!state.firmwareReorder&&!state.reorderTrialDeadline);
 state.surveyDeadline=uptime;state.survey.enabled=true;ItlBE201::watchdog(&h.com.ic_ac.ac_if);assert(!state.survey.enabled&&!state.surveyDeadline);
 state.scanning=true;assert(h.setHTMode(true)==kIOReturnBusy&&!state.htEnabled);state.scanning=false;
 assert(h.setHTMode(true)==0&&state.htEnabled&&state.htTrialDeadline==uptime+60000000000ULL&&h.requests==1);

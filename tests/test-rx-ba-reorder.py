@@ -32,7 +32,7 @@ struct ieee80211_rxinfo{unsigned rxi_flags=0;};struct Timer{bool pending=false;}
 void timeout_add_usec(Timer*t,unsigned){t->pending=true;}void timeout_add_msec(Timer*t,unsigned){t->pending=true;}
 bool timeout_pending(Timer*t){return t->pending;}void timeout_del(Timer*t){t->pending=false;}
 struct ieee80211_ba_buf{mbuf_t m=nullptr;ieee80211_rxinfo rxi;};
-struct ieee80211_rx_ba{unsigned ba_winstart=4094,ba_winend=61,ba_winsize=64,ba_timeout_val=1,ba_head=0,ba_winmiss=0,ba_missedsn=0,ba_gapwait=0;Timer ba_to,ba_gap_to;ieee80211_ba_buf*ba_buf;};
+struct ieee80211_rx_ba{bool ba_firmware_reorder=false;unsigned ba_winstart=4094,ba_winend=61,ba_winsize=64,ba_timeout_val=1,ba_head=0,ba_winmiss=0,ba_missedsn=0,ba_gapwait=0;Timer ba_to,ba_gap_to;ieee80211_ba_buf*ba_buf;};
 struct ieee80211_node{ieee80211_rx_ba ni_rx_ba[16];};
 struct Stats{unsigned is_ht_rx_frame_below_ba_winstart=0,is_ht_rx_ba_no_buf=0,is_ht_rx_frame_above_ba_winend=0,is_ht_rx_ba_window_jump=0,is_ht_rx_ba_window_slide=0,is_ht_rx_ba_frame_lost=0;};
 struct NetStat{unsigned inputErrors=0;};struct _ifnet{NetStat value;NetStat*netStat=&value;};
@@ -49,7 +49,26 @@ void ieee80211_input_ba_flush(ieee80211com*,ieee80211_node*,ieee80211_rx_ba*,mbu
 void ieee80211_ba_move_window(ieee80211com*,ieee80211_node*,uint8_t,uint16_t,mbuf_list*);
 void ieee80211_input_ba_seq(ieee80211com*,ieee80211_node*,uint8_t,uint16_t,mbuf_list*);
 '''+functions+r'''
-int main(){ieee80211com ic;ieee80211_node n;ieee80211_ba_buf buffer[64];n.ni_rx_ba[0].ba_buf=buffer;mbuf_list list;
+
+void test_firmware_gap_timer(){
+ for(bool firmware:{false,true}){
+  ieee80211com ic;ieee80211_node n;ieee80211_ba_buf slots[64];mbuf_list frames;
+  auto &ba=n.ni_rx_ba[0];ba.ba_buf=slots;ba.ba_winstart=10;ba.ba_winend=73;ba.ba_firmware_reorder=firmware;
+  lastPN=0;delivered.clear();
+  auto input=[&](unsigned sn){auto p=new Packet;p->pn=sn;p->header.i_seq[0]=sn<<4;p->header.i_seq[1]=sn>>4;
+   ieee80211_rxinfo info{0x40};ieee80211_input_ba(&ic,p,&n,0,&info,&frames);};
+  input(11);assert(ba.ba_gapwait==1&&ba.ba_gap_to.pending==!firmware&&lastPN==0);
+  input(10);assert((delivered==std::vector<uint64_t>{10,11})&&ba.ba_gapwait==0&&!ba.ba_gap_to.pending);
+  // Flush a contiguous frame while another hole remains: the second timer-arm site.
+  input(13);input(15);input(12);
+  assert(ba.ba_gapwait==1&&ba.ba_gap_to.pending==!firmware);
+  input(14);assert((delivered==std::vector<uint64_t>{10,11,12,13,14,15}));
+  assert(!ba.ba_gapwait&&!ba.ba_gap_to.pending&&!ic.ic_stats.is_ht_rx_frame_below_ba_winstart);
+ }
+ lastPN=0;delivered.clear();freed=0;replays=0;
+ puts("PASS actual net80211 firmware-only ordering: both software timer-arm paths suppressed, late missing MPDUs preserved, generic software behavior unchanged");
+}
+int main(){test_firmware_gap_timer();ieee80211com ic;ieee80211_node n;ieee80211_ba_buf buffer[64];n.ni_rx_ba[0].ba_buf=buffer;mbuf_list list;
  auto input=[&](unsigned seq,uint64_t pn){auto p=new Packet;p->pn=pn;p->header.i_seq[0]=seq<<4;p->header.i_seq[1]=seq>>4;ieee80211_rxinfo r{0x40};ieee80211_input_ba(&ic,p,&n,0,&r,&list);};
  input(4094,100);input(0,102);assert(lastPN==100&&n.ni_rx_ba[0].ba_gapwait==1);
  input(4095,101);assert((delivered==std::vector<uint64_t>{100,101,102})&&n.ni_rx_ba[0].ba_winstart==1);

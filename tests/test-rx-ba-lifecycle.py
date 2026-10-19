@@ -10,7 +10,7 @@ fixture=r'''
 #include <functional>
 #include <cstdio>
 constexpr int IEEE80211_S_RUN=4,IEEE80211_BA_REQUESTED=1,IEEE80211_BA_AGREED=2;
-struct BA{void*ba_buf=(void*)0x1000;unsigned ba_token=7,ba_winstart=4090,ba_winsize=64;int ba_state=IEEE80211_BA_REQUESTED;};
+struct BA{bool ba_firmware_reorder=false;void*ba_buf=(void*)0x1000;unsigned ba_token=7,ba_winstart=4090,ba_winsize=64;int ba_state=IEEE80211_BA_REQUESTED;};
 struct ieee80211_node{BA ni_rx_ba[16];int refs=1;};struct Ic{ieee80211_node*ic_bss;int ic_state=4;};
 ieee80211_node*ieee80211_ref_node(ieee80211_node*n){assert(n);++n->refs;return n;}
 void ieee80211_release_node(Ic*,ieee80211_node*n){assert(n->refs>1);--n->refs;}
@@ -26,7 +26,7 @@ struct Bridge{int error=0;unsigned id=4,calls=0;std::function<void()>during;
   if(during)during();r.bytes=4;BE201RxBA::put(r.payload,id,4);return error;
  }};
 struct State{
- bool rxBAEnabled=true,htEnabled=true,readyFlag=true,associated=true,authorized=true,closing=false;
+ bool firmwareReorder=false;bool rxBAEnabled=true,htEnabled=true,readyFlag=true,associated=true,authorized=true,closing=false;
  unsigned rxBAStart=0,rxBAStop=0,rxBAIds[16]{};ieee80211_node*rxBANodes[16]{};uint64_t rxBAGenerations[16]{};
  unsigned rxBARequests=0,rxBAAccepted=0,rxBAErrors=0;uint64_t transitionGeneration=3;
  Ic value;Timer timer;Timer*transitionTimer=&timer;Bridge commands;unsigned removes=0;

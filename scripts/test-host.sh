@@ -29,3 +29,5 @@ python3 tests/test-rx-ccmp-padding.py
 python3 tests/test-startup-profile.py
 
 python3 tests/test-scan-survey-control.py
+
+python3 tests/test-firmware-reorder-control.py

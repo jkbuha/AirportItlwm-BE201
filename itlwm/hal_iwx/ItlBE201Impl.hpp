@@ -72,6 +72,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     int failure=0;
     unsigned chains=0,rxChains=0;
     be201_airport::WidthTrialPeer widthPeer{};
+    bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;
     bool htEnabled=true,width40Enabled=false;unsigned nvm40Channels=0;uint64_t htTrialDeadline=0;
     be201_airport::Bss bss{};
     explicit State(ItlBE201 *owner):hal(owner){ml_init(&rxBatch);}
@@ -130,7 +131,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage81");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage82");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -199,6 +200,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201RXShortElement",ic()->ic_stats.is_rx_elem_toosmall,32);
         controller->setProperty("BE201RXManagementDiscard",ic()->ic_stats.is_rx_mgtdiscard,32);
         controller->setProperty("BE201Width40Enabled",width40Enabled);
+        controller->setProperty("BE201FirmwareReorder",firmwareReorder);
         controller->setProperty("BE201WidthTrialPeerPinned",widthPeer.active);
         controller->setProperty("BE201NVMHT40Channels",nvm40Channels,32);
         controller->setProperty("BE201NegotiatedWidthMHz",associated && bss.ht.enabled?(bss.ht.width?40:20):20,32);
@@ -287,6 +289,19 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             self->commands.ready();self->publish();self->publishLog();self->gate()->commandWakeup(&self->readyFlag);return kIOReturnSuccess;
         },&value);
     }
+    void applyFirmwareReorder(bool enabled){
+        firmwareReorder=enabled;
+        if(!enabled)reorderTrialDeadline=0;
+        if(!ic()->ic_bss)return;
+        for(unsigned tid=0;tid<16;++tid){
+            auto ba=&ic()->ic_bss->ni_rx_ba[tid];
+            if(!rxBAIds[tid] || ba->ba_state!=IEEE80211_BA_AGREED || !ba->ba_buf)continue;
+            ba->ba_firmware_reorder=enabled;
+            timeout_del(&ba->ba_gap_to);
+            if(!enabled && ba->ba_gapwait)
+                timeout_add_msec(&ba->ba_gap_to,IEEE80211_BA_GAP_TIMEOUT);
+        }
+    }
     void clearRxBA(){
         rxBAStart=rxBAStop=0;
         for(unsigned i=0;i<16;++i){rxBAIds[i]=0;
@@ -335,7 +350,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                     ba->ba_state==IEEE80211_BA_REQUESTED && ba->ba_buf==buffer && ba->ba_token==token;
                 if(!result){
                     bool unique=true;for(unsigned j=0;j<16;++j)if(rxBAIds[j]==id+1)unique=false;
-                    if(live && unique){rxBAIds[tid]=id+1;++rxBAAccepted;ieee80211_addba_req_accept(ic(),node,tid);}
+                    if(live && unique){rxBAIds[tid]=id+1;++rxBAAccepted;ieee80211_addba_req_accept(ic(),node,tid);ba->ba_firmware_reorder=firmwareReorder;}
                     else{BE201RxBA remove{};remove.remove(tid);
                         if(readyFlag && !closing)command(0x16,5,remove.bytes,sizeof(remove.bytes));result=ECANCELED;
                     }
@@ -896,6 +911,10 @@ void ItlBE201::watchdog(struct _ifnet *ifp){
     auto self=static_cast<ItlBE201*>(ifp->if_softc);if(!self->state)return;
     self->getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto self=static_cast<ItlBE201*>(argument);if(!self->state->closing)ieee80211_watchdog(&self->com.ic_ac.ac_if);
+        if(self->state->reorderTrialDeadline){
+            uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
+            if(now>=self->state->reorderTrialDeadline)self->state->applyFirmwareReorder(false);
+        }
         if(self->state->surveyDeadline){
             uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
             if(now>=self->state->surveyDeadline){self->state->survey.stop();self->state->surveyDeadline=0;}
@@ -1003,6 +1022,21 @@ IOReturn ItlBE201::setReceiveAggregation(bool enabled){
         s->rxBAEnabled=c->enabled;s->configureChannels();s->publish();return kIOReturnSuccess;
     },&change);
 }
+IOReturn ItlBE201::setFirmwareReorder(bool enabled){
+    if(!state || !state->readyFlag || state->closing)return kIOReturnNotReady;
+    struct Change{State *s;bool enabled;} change{state,enabled};
+    return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+        auto c=static_cast<Change*>(argument);auto s=c->s;
+        if(c->enabled && (!s->associated || !s->authorized || s->transitioning || s->scanning ||
+           s->pendingTransition || s->width40Enabled || !s->rxBAEnabled))return kIOReturnBusy;
+        s->applyFirmwareReorder(c->enabled);
+        if(c->enabled){
+            uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
+            s->reorderTrialDeadline=now+60000000000ULL;
+        }
+        s->publish();return kIOReturnSuccess;
+    },&change);
+}
 IOReturn ItlBE201::setTransmitTest(unsigned value){
     if(!state || (value!=1 && value!=4 && value!=32 && value!=100 && value!=101))return kIOReturnBadArgument;
     struct Change{State *state;unsigned value;} change{state,value};
@@ -1049,7 +1083,7 @@ IOReturn ItlBE201::disable(IONetworkInterface *){
     if(!state || !state->workerBound)return kIOReturnSuccess;
     return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto self=static_cast<ItlBE201*>(argument);auto state=self->state;
-        ++state->disableCalls;state->survey.stop();state->surveyDeadline=0;state->width40Enabled=false;state->htTrialDeadline=0;state->releaseWidthPeer();state->clearRxBA();ml_purge(&state->rxBatch);state->closing=true;state->publish();
+        ++state->disableCalls;state->applyFirmwareReorder(false);state->survey.stop();state->surveyDeadline=0;state->width40Enabled=false;state->htTrialDeadline=0;state->releaseWidthPeer();state->clearRxBA();ml_purge(&state->rxBatch);state->closing=true;state->publish();
         if(state->transitionTimer)state->transitionTimer->cancelTimeout();state->commands.stopAccepting();
         self->com.ic_ac.ac_if.if_flags&=~(IFF_UP|IFF_RUNNING);
         IOInterruptState saved=IOSimpleLockLockDisableInterrupt(state->txLock);state->management.stop();state->data.stop();IOSimpleLockUnlockEnableInterrupt(state->txLock,saved);

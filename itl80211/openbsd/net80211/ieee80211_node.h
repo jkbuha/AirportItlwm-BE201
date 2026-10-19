@@ -295,6 +295,8 @@ struct ieee80211_rx_ba {
 	 * due to a leading gap caused by one or more missing frames.
 	 */
 	int			ba_gapwait;
+	/* Native firmware supplies authoritative NSSN/release notifications. */
+	bool                    ba_firmware_reorder;
 
 	/* Counter for consecutive frames which missed the BA window. */
 	int			ba_winmiss;
