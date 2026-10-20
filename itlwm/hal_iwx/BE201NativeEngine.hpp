@@ -675,7 +675,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                                 callbacks.receive(packet+8,length-4);receivePending=true;
                             }
                             if (booted && packet[4]==0x0f && (packet[5]==0 || packet[5]==1))
-                                callbacks.scanComplete();
+                                callbacks.scanCompleteStatus(packet+8,length-4);
                             if(booted && packet[4]==0xc5 && (packet[5]==0 || packet[5]==1)){
                                 BE201BAResponse reply{};bool valid=BE201BAResponse::parse(packet+8,length-4,reply);
                                 unsigned count=valid?reply.reclaim(dataQid,networkProgress):0;

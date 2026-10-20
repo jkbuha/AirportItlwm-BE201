@@ -36,7 +36,8 @@ inline bool macAddress(uint32_t a,uint32_t b,uint8_t out[6]){
  out[0]=uint8_t(a>>24);out[1]=uint8_t(a>>16);out[2]=uint8_t(a>>8);out[3]=uint8_t(a);out[4]=uint8_t(b>>8);out[5]=uint8_t(b);
  unsigned any=0;for(unsigned i=0;i<6;++i)any|=out[i];return any&&!(out[0]&1);
 }
-inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint8_t mac[6],bool associated=false,unsigned selected=0,unsigned dwell=110,bool fragmented=false){
+inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint8_t mac[6],bool associated=false,unsigned selected=0,unsigned dwell=110,bool fragmented=false,bool ebs=false){
+ if(ebs && (!associated || selected || dwell!=110))return false;
  if(fragmented && (!associated || selected || dwell!=110))return false;
  if((dwell!=110 && dwell!=220) || (selected && !(be201_airport::nvmLegacyProfile(nvm.data,nvm.size,selected)&1)))return false;
  NvmInfo info;if(!nvmInfo(nvm,info)||!info.channels)return false;
@@ -54,6 +55,7 @@ inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint
   p.general_params.max_out_of_time[0]=44;p.general_params.suspend_time[0]=95;
   p.general_params.num_of_fragments[0]=3;
  }
+ if(ebs)p.channel_params.flags=0x27|(fragmented?8:0); // EBS/ACCURATE/CACHE_ADD/CHAN_ORDER, optional EBS_FRAG
 
  for(unsigned index=0;index<be201_airport::LegacyNvmCount;++index){
   unsigned ch=be201_airport::LegacyNvmChannels[index];

@@ -11,6 +11,7 @@ fixture=r'''
 #include <cstdio>
 #include "itlwm/hal_iwx/be201_native/be201_wire.hpp"
 #include "itlwm/hal_iwx/BE201ScanTraffic.hpp"
+#include "itlwm/hal_iwx/BE201ScanEbs.hpp"
 constexpr int IEEE80211_S_RUN=4,IEEE80211_MODE_AUTO=0;
 bool allocationFails=false;unsigned allocations=0,frees=0;
 void* IOMalloc(size_t n){if(allocationFails)return nullptr;++allocations;return malloc(n);}
@@ -22,6 +23,7 @@ struct IC{int ic_state=IEEE80211_S_RUN;uint8_t ic_myaddr[6]={2,0,0,0,0,1};};
 unsigned modes=0;int ieee80211_setmode(IC*,int){++modes;return 0;}
 struct BE201Log{template<class...Args>static void append(const char*,Args...) {}};
 struct State{
+ be201_airport::ScanEbsPolicy scanEbsPolicy{};bool scanEbs=false,scanSuccessful=true;unsigned scanEbsRequests=0,scanEbsFallbacks=0;
  IC context;IC*ic(){return &context;}
  bool associated=true,authorized=true,scanning=false,scanAssociated=false,scanFragmented=false;
  unsigned scanRequests=0,associatedScanRequests=0,fragmentedScanRequests=0,scanFailures=0,commands=0;

@@ -9,6 +9,7 @@
 #include "BE201ScanFrame.hpp"
 #include "BE201ScanSurvey.hpp"
 #include "BE201ScanTraffic.hpp"
+#include "BE201ScanEbs.hpp"
 #include <IOKit/IOTimerEventSource.h>
 #include <libkern/zlib.h>
 #include "be201_native/firmware106.inc"
@@ -62,6 +63,9 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned trafficScanDeferred=0;
     unsigned fragmentedScanRequests=0;
     bool scanFragmented=false;
+    be201_airport::ScanEbsPolicy scanEbsPolicy{};
+    bool scanEbs=false,scanSuccessful=true;
+    unsigned scanEbsRequests=0,scanEbsFallbacks=0,scanForeignCompletions=0,lastScanStatus=0,lastScanEbsStatus=3;
     unsigned localDeauths=0,localDisassocs=0,lastLocalDisconnectReason=0;
     unsigned foreignLinkFrames=0;
 
@@ -136,7 +140,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage86");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage87");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -150,6 +154,15 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201TrafficScanDeferred",trafficScanDeferred,32);
         controller->setProperty("BE201FragmentedScanRequests",fragmentedScanRequests,32);
         controller->setProperty("BE201ScanFragmented",scanFragmented);
+        controller->setProperty("BE201ScanEbsSupported",scanEbsPolicy.caps.supported);
+        controller->setProperty("BE201ScanEbsFragSupported",scanEbsPolicy.caps.fragmented);
+        controller->setProperty("BE201ScanEbsSelected",scanEbs);
+        controller->setProperty("BE201ScanEbsFailed",scanEbsPolicy.failed);
+        controller->setProperty("BE201ScanEbsRequests",scanEbsRequests,32);
+        controller->setProperty("BE201ScanEbsFallbacks",scanEbsFallbacks,32);
+        controller->setProperty("BE201ScanForeignCompletions",scanForeignCompletions,32);
+        controller->setProperty("BE201LastScanStatus",lastScanStatus,32);
+        controller->setProperty("BE201LastScanEbsStatus",lastScanEbsStatus,32);
         controller->setProperty("BE201LocalDeauths",localDeauths,32);
         controller->setProperty("BE201LocalDisassocs",localDisassocs,32);
         controller->setProperty("BE201LastLocalDisconnectReason",lastLocalDisconnectReason,32);
@@ -279,6 +292,11 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(inflateInit(&z)==Z_OK){int result=inflate(&z,Z_FINISH);
             valid=result==Z_STREAM_END && !z.avail_in;bytes=unsigned(z.total_out);inflateEnd(&z);}
         Outcome outcome=SafeFailure;
+        auto caps=valid?be201_airport::scanEbsCaps({image,bytes}):be201_airport::ScanEbsCaps{};
+        struct ScanCaps {State *self;be201_airport::ScanEbsCaps caps;} scanCaps{self,caps};
+        self->gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+            auto value=static_cast<ScanCaps*>(argument);value->self->scanEbsPolicy.reset(value->caps);return kIOReturnSuccess;
+        },&scanCaps);
         if(valid && be201PrepareNativeDevice(self->pci))
             outcome=be201RunNativeImage(self->pci,image,bytes,*self);
         IOLog("BE201 Airport firmware worker outcome=%u\n",unsigned(outcome));
@@ -525,11 +543,30 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             static_cast<State*>(argument)->deliverReceiveBatch();return kIOReturnSuccess;
         },this);
     }
+    void scanCompleteStatus(const uint8_t *data,unsigned bytes) override{
+        struct Completion {State *self;be201_airport::ScanCompletion info;bool valid,foreign;} value{this,{},false,false};
+        value.valid=be201_airport::ScanCompletion::parse(data,bytes,value.info);
+        value.foreign=data && bytes>=4 && be201::le32(data)!=0;
+        gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+            auto v=static_cast<Completion*>(argument);auto self=v->self;
+            if(!self->scanning)return kIOReturnSuccess;
+            if(v->foreign){++self->scanForeignCompletions;self->publish();return kIOReturnSuccess;}
+            bool failed=self->scanEbsPolicy.failed;
+            self->scanEbsPolicy.complete(v->valid,v->info,self->scanEbs);
+            if(!failed && self->scanEbsPolicy.failed)++self->scanEbsFallbacks;
+            self->scanSuccessful=v->valid && v->info.status==1;
+            self->lastScanStatus=v->valid?v->info.status:0;
+            self->lastScanEbsStatus=v->valid?v->info.ebs:255;
+            if(!self->scanSuccessful)++self->scanFailures;
+            BE201Log::append("BE201-SCAN result valid=%u status=%u ebs_status=%u requested_ebs=%u fallback=%u\n",v->valid,self->lastScanStatus,self->lastScanEbsStatus,self->scanEbs,self->scanEbsPolicy.failed);
+            self->scanComplete();return kIOReturnSuccess;
+        },&value);
+    }
     void scanComplete() override{
         gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
             auto self=static_cast<State*>(argument);if(self->scanning){
                 self->scanning=false;++self->scanCompletions;
-                uint64_t stamp;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&self->lastScanCompletedNs);
+                if(self->scanSuccessful){uint64_t stamp;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&self->lastScanCompletedNs);}
                 BE201Log::append("BE201-SCAN complete associated=%u state=%u\n",self->scanAssociated,unsigned(self->ic()->ic_state));
                 ieee80211_end_scan(&self->ic()->ic_ac.ac_if);self->publish();self->publishLog();
             }
@@ -635,15 +672,18 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         scanAssociated=associated && authorized && ic()->ic_state==IEEE80211_S_RUN;
         uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
         scanFragmented=scanAssociated && !survey.enabled && scanTraffic.busy(now);
-        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110,scanFragmented);
+        scanEbs=scanEbsPolicy.use(scanAssociated,survey.enabled,scanFragmented);
+        scanSuccessful=true;
+        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110,scanFragmented,scanEbs);
         if(valid){++scanRequests;if(scanAssociated)++associatedScanRequests;
             if(scanFragmented)++fragmentedScanRequests;
-            BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u fragments=%u\n",
+            if(scanEbs)++scanEbsRequests;
+            BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u fragments=%u ebs=%u\n",
                 scanAssociated,request->scan_params.channel_params.count,
-                request->scan_params.general_params.max_out_of_time[0],request->scan_params.general_params.suspend_time[0],unsigned(ic()->ic_state),request->scan_params.general_params.num_of_fragments[0]);}
+                request->scan_params.general_params.max_out_of_time[0],request->scan_params.general_params.suspend_time[0],unsigned(ic()->ic_state),request->scan_params.general_params.num_of_fragments[0],scanEbs);}
         scanning=valid;
         int result=valid?command(13,1,request,sizeof(*request)):EINVAL;
-        IOFree(request,sizeof(*request));if(result){scanning=false;++scanFailures;}publish();publishLog();return result;
+        IOFree(request,sizeof(*request));if(result){scanning=false;++scanFailures;if(scanEbs && !scanEbsPolicy.failed){scanEbsPolicy.failed=true;++scanEbsFallbacks;}}publish();publishLog();return result;
     }
     int authorize(){
         be201_mac::iwl_mac_config_cmd mac;be201_mac::iwl_sta_cfg_cmd station;be201::TlcConfigV6 tlc;

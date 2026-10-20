@@ -1,0 +1,15 @@
+# Stage87: firmware scan cache with status-driven fallback
+
+Stage86 is the recovery build for this candidate. It passed two 768MiB downlink trials and a 2.31GiB continuous upload spanning an actual GTK renewal, with no association drops. Its all-channel scans still interrupted downloads: ordinary scans took about11seconds and fragmented scans about21seconds.
+
+This candidate adds EBS (firmware-assisted scan caching), following the Intel Linux MLD scan implementation. Reference: https://kernel.googlesource.com/pub/scm/linux/kernel/git/netdev/net/+/6b5a2b7d9bc156e505f09e698d85d6a1547c1206/drivers/net/wireless/intel/iwlwifi/mld/scan.c (iwl_mld_scan_use_ebs, iwl_mld_scan_cmd_set_chan_flags, completion handling). Local pinned7.2.9 scan.c and fw/file.h / fw/api/scan.h were also inspected.
+
+The worker reads FLAGS TLV18 bit25 and API_CHANGES_SET TLV29 API bit44 from the decompressed firmware image. No support is inferred from its filename. Firmware106 advertises both EBS and fragmented EBS. An initial successful full scan must complete first; unassociated and explicit diagnostic survey scans remain unoptimized. Associated scans may then set channel flags EBS, EBS_ACCURATE, CACHE_ADD and ENABLE_CHAN_ORDER, plus EBS_FRAG for fragmented scans when supported. The NVM channel list, passive dwell, DFS handling, HT20 default and EAPOL path remain unchanged.
+
+The engine now forwards the completion payload through an optional callback whose default calls the old callback, preserving legacy consumers. The native adapter validates the pinned16-byte completion, UID0, completion status and EBS status without retaining DMA memory. Foreign UIDs are ignored. Aborted/malformed completions no longer refresh the cache-freshness timestamp. EBS failures, unknown/malformed completion data and rejected optimized commands disable EBS until the next firmware boot. There is no immediate command retry on an ambiguous timeout. Failed/CHAN_NOT_FOUND EBS results latch the fallback; SUCCESS/INACTIVE do not. The next ordinary scan uses the existing stage86 payload.
+
+Telemetry: BE201ScanEbsSupported, BE201ScanEbsFragSupported, BE201ScanEbsSelected (last request), BE201ScanEbsFailed, BE201ScanEbsRequests, BE201ScanEbsFallbacks, BE201ScanForeignCompletions, BE201LastScanStatus, BE201LastScanEbsStatus. Log lines retain scan start/end timestamps and add EBS request/result details.
+
+ASan/UBSan host tests validate firmware bounds and actual embedded capabilities, first-scan gating, ordinary/fragmented flags, default callback compatibility, actual engine dispatch and actual native scan selection/completion, foreign UID handling, error latching and cache freshness. The full existing regression suite is required. Kernel imports must match the prior build.
+
+Hardware validation is still required. Compare repeated scans during downloads, payload validity, association/key counters, firmware EBS statuses, scan duration, detected APs and TCP reordering. If firmware declines optimization, report fallback rather than a performance win. Preserve stage86 rollback; do not claim throughput improvement before measuring it.

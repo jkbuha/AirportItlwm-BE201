@@ -12,6 +12,7 @@ public:
     virtual void receive(const uint8_t *record, unsigned bytes) = 0;
     virtual void flushReceive() = 0;
     virtual void scanComplete() = 0;
+    virtual void scanCompleteStatus(const uint8_t *,unsigned){scanComplete();}
     virtual bool takeCommand(unsigned sequence, BE201CommandMailbox::Command &command) = 0;
     virtual bool commandReply(uint64_t epoch, unsigned sequence, uint8_t opcode,
         uint8_t group, int result, const uint8_t *payload, unsigned bytes) = 0;
