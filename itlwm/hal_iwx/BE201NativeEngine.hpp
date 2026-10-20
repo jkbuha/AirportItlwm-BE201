@@ -669,8 +669,12 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                                 be201_airport::wipe(&workScratch.command,sizeof(workScratch.command));
                                 commandPending=false;
                             }
-                            if(booted && (packet[4]==0xc2 || packet[4]==0xc3) && (packet[5]==0 || packet[5]==1))
+                            if(booted && (packet[4]==0xc2 || packet[4]==0xc3) && (packet[5]==0 || packet[5]==1)){
                                 callbacks.receiveRelease(packet[4],packet+8,length-4);
+                                // A release notification can deliver buffered MPDUs without
+                                // a new RX_MPDU. Flush its partial batch at this pass's end.
+                                receivePending=true;
+                            }
                             if (booted && packet[4]==0xc1 && packet[5]==0) {
                                 callbacks.receive(packet+8,length-4);receivePending=true;
                             }
