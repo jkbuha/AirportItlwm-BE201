@@ -184,6 +184,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
     bool nativeValid = be201::parseFirmware({image, size}, *verified) && verified->major == 106 && verified->aliveVersion == 8;
     IOFree(verified, sizeof(be201::Firmware));
     unsigned tlcVersion=0;nativeValid=nativeValid&&be201::firmwareCommandVersion({image,size},15,5,tlcVersion)&&tlcVersion==6;
+    unsigned macPowerVersion=0;nativeValid=nativeValid&&be201::firmwareCommandVersion({image,size},0xa9,1,macPowerVersion)&&macPowerVersion==3;
     if (!nativeValid) { XYLog("BE201-NATIVE stage1 shared native firmware parser rejected image\n"); return BE201NativeEngineCallbacks::SafeFailure; }
     be201::Lifetime dmaLife;
     auto parent = device->getProperty("iommu-parent");

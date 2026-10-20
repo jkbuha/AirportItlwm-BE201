@@ -70,6 +70,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned foreignLinkFrames=0;
 
     unsigned lastDataRate=0;
+    bool macPowerApplied=false;unsigned macPowerUpdates=0,macPowerFailures=0,macPowerStale=0,macKeepAlive=0;int macPowerLastResult=0;
     unsigned rxBAPreAdvances=0;
     unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAAMSDUDrops=0,rxBAMatched=0;
     unsigned rxDataRate=0,rxDataHT=0,rxDataOther=0,rxMCS[16]{};uint64_t rxDataBytes=0;
@@ -138,7 +139,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             be201_airport::nvm32(nvm+24),be201_airport::nvm32(nvm+8));
     }
     int boot(){
-        tlcFlags=0;
+        tlcFlags=0;macPowerApplied=false;macKeepAlive=0;macPowerLastResult=0;
         clearRxBA();readyFlag=false;failure=0;closing=false;scanning=false;
         linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;
         linkLegacyTrial=false;linkTrialDeadline=0;linkLastResult=0;
@@ -151,10 +152,17 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage92");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage93");
         controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
         controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
+        controller->setProperty("BE201MacPowerApplied",macPowerApplied && readyFlag && associated && authorized);
+        controller->setProperty("BE201MacPowerKeepAliveSeconds",macKeepAlive,32);
+        controller->setProperty("BE201MacPowerFlags",0U,32);
+        controller->setProperty("BE201MacPowerUpdates",macPowerUpdates,32);
+        controller->setProperty("BE201MacPowerFailures",macPowerFailures,32);
+        controller->setProperty("BE201MacPowerStaleCompletions",macPowerStale,32);
+        controller->setProperty("BE201MacPowerLastResult",macPowerLastResult,32);
         controller->setProperty("BE201RXHTLDPCFrames",rxHTCounts.coding[1],32);
         controller->setProperty("BE201RXHTBCCFrames",rxHTCounts.coding[0],32);
         controller->setProperty("BE201RXHTSGIFrames",rxHTCounts.gi[1],32);
@@ -725,8 +733,23 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(!be201_airport::mac(mac,bss,true,true)||!be201_airport::station(station,bss,true,true)||
             !be201::tlcConfig(tlc,uint16_t(bss.legacyRates),chains,&bss.ht))return EINVAL;
         int result=command(8,3,&mac,sizeof(mac));if(!result)result=command(10,3,&station,sizeof(station));
+        if(!result)result=configureMacPower();
         if(!result)result=command(15,5,&tlc,sizeof(tlc));if(!result){tlcFlags=tlc.flags;authorized=true;failure=0;}
         BE201Log::append("BE201-AIRPORT authorize result=%d authorized=%u aid=%u\n",result,authorized,bss.aid);publishLog();return result;
+    }
+    int configureMacPower(){
+        be201::MacPowerConfigV3 profile;
+        if(!associated || !bss.valid() || !be201::macPowerCam(profile,bss.beaconTU,bss.dtimPeriod))return EINVAL;
+        const auto snapshot=bss;const uint64_t generation=transitionGeneration;
+        const int result=command(0xa9,1,&profile,sizeof(profile));
+        if(generation!=transitionGeneration || !associated || memcmp(snapshot.peer,bss.peer,6)){
+            ++macPowerStale;return ECANCELED;
+        }
+        macPowerLastResult=result;macPowerApplied=!result;
+        if(!result){macKeepAlive=be201::le16(&profile.keepAliveSeconds);++macPowerUpdates;}
+        else ++macPowerFailures;
+        BE201Log::append("BE201-MAC-POWER flags=0 keep_alive_seconds=%u result=%d\n",be201::le16(&profile.keepAliveSeconds),result);
+        publish();publishLog();return result;
     }
     be201_airport::LinkParameters selectedLinkParameters(){
         auto node=ic()->ic_bss;
@@ -847,7 +870,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             result=command(5,3,&session,sizeof(session));if(result)return result;
             if(!(ic()->ic_flags&IEEE80211_F_RSNON)){result=authorize();if(result)return result;}
         }
-        if(next==IEEE80211_S_INIT){linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;linkLegacyTrial=false;linkTrialDeadline=0;clearRxBA();associated=authorized=false;ieee80211_set_link_state(ic(),LINK_STATE_DOWN);}
+        if(next==IEEE80211_S_INIT){linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;linkLegacyTrial=false;linkTrialDeadline=0;clearRxBA();macPowerApplied=false;associated=authorized=false;ieee80211_set_link_state(ic(),LINK_STATE_DOWN);}
         return stackNewState(ic(),next,argument);
     }
     static void runTransition(OSObject *owner,IOTimerEventSource*){
