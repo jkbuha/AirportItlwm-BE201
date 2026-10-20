@@ -62,7 +62,7 @@ int main(int argc,char**argv){
  assert(!s.startScan()&&!s.scanEbs&&!s.captured.scan_params.channel_params.flags);
  uint8_t complete[16]{};complete[6]=1;complete[7]=3;
  s.scanCompleteStatus(complete,16);assert(!s.scanning&&s.scanEbsPolicy.warm&&s.lastScanCompletedNs==now&&endings==1);
- assert(!s.startScan()&&s.scanEbs&&s.captured.scan_params.channel_params.flags==0x27&&s.scanEbsRequests==1);
+ assert(!s.startScan()&&s.scanEbs&&s.captured.scan_params.channel_params.flags==0x2f&&s.scanEbsRequests==1);
  complete[0]=1;s.scanCompleteStatus(complete,16);
  assert(s.scanning&&s.scanForeignCompletions==1&&endings==1&&!s.scanEbsPolicy.failed);
  complete[0]=0;complete[7]=0;s.scanCompleteStatus(complete,16);assert(!s.scanning&&!s.scanEbsPolicy.failed&&endings==2);

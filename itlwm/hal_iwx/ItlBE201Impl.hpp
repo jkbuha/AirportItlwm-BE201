@@ -151,7 +151,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage90");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage92");
         controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
         controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
@@ -704,8 +704,9 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         auto request=static_cast<be201_scan::iwl_scan_req_umac_v18*>(IOMalloc(sizeof(be201_scan::iwl_scan_req_umac_v18)));
         if(!request)return ENOMEM;
         scanAssociated=associated && authorized && ic()->ic_state==IEEE80211_S_RUN;
-        uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
-        scanFragmented=scanAssociated && !survey.enabled && scanTraffic.busy(now);
+        // Traffic can begin just after scan selection. Preserve short off-channel
+        // visits on every authorized connection, including a currently idle one.
+        scanFragmented=scanAssociated && !survey.enabled;
         scanEbs=scanEbsPolicy.use(scanAssociated,survey.enabled,scanFragmented);
         scanSuccessful=true;
         bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110,scanFragmented,scanEbs);

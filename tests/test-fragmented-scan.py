@@ -39,11 +39,11 @@ struct State{
 int main(){
  State s;s.nvm[7]=1;s.nvm[8]=3;s.nvm[12]=3;s.nvm[16]=3;s.nvm[24]=110;
  for(unsigned i=0;i<115;++i)s.nvm[28+4*i]=1;
- assert(!s.startScan()&&s.scanAssociated&&!s.scanFragmented&&s.commands==1);
- assert(s.captured.scan_params.general_params.max_out_of_time[0]==120);
+ assert(!s.startScan()&&s.scanAssociated&&s.scanFragmented&&s.commands==1); // idle at selection; traffic may start immediately afterward
+ assert(s.captured.scan_params.general_params.max_out_of_time[0]==44);
  assert(!s.startScan()&&s.commands==1); // no duplicate in-flight request
  s.scanning=false;s.scanTraffic.sample(now-1000000000ULL,0,0);s.scanTraffic.sample(now,131072,0);
- assert(!s.startScan()&&s.scanFragmented&&s.fragmentedScanRequests==1);
+ assert(!s.startScan()&&s.scanFragmented&&s.fragmentedScanRequests==2);
  auto &g=s.captured.scan_params.general_params;
  assert(g.flags==0x84e&&g.num_of_fragments[0]==3&&g.max_out_of_time[0]==44&&g.suspend_time[0]==95);
  s.scanning=false;s.survey.enabled=true;
@@ -51,7 +51,7 @@ int main(){
  s.scanning=false;s.survey.longDwell=true;
  assert(!s.startScan()&&g.passive_dwell[0]==220&&g.max_out_of_time[0]==240&&!g.num_of_fragments[0]);
  s.scanning=false;s.survey.enabled=false;now+=2000000000ULL;
- assert(!s.startScan()&&!s.scanFragmented); // idle expiry
+ assert(!s.startScan()&&s.scanFragmented); // idle expiry must not remove connected-link latency protection
  s.scanning=false;s.scanTraffic.busyNs=now;s.authorized=false;
  assert(!s.startScan()&&!s.scanAssociated&&!s.scanFragmented&&!g.max_out_of_time[0]);
  s.scanning=false;s.authorized=true;s.context.ic_state=1;
@@ -60,7 +60,7 @@ int main(){
  assert(s.startScan()==5&&!s.scanning&&s.scanFailures==1);
  allocationFails=true;unsigned count=s.commands;
  assert(s.startScan()==ENOMEM&&s.commands==count&&allocations==frees);
- puts("Actual scan entry: busy fragmentation, idle/initial/survey exclusions, ABI bytes, duplicate guard and failure cleanup passed");
+ puts("Actual scan entry: idle-before-traffic and busy fragmentation, initial/survey exclusions, ABI bytes, duplicate guard and failure cleanup passed");
 }
 '''
 with tempfile.TemporaryDirectory() as d:
