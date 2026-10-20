@@ -17,6 +17,18 @@ int main(){
  assert(!memcmp(&foreground,&connected,sizeof foreground));
  assert(connected.scan_params.channel_params.count==50);
  assert(b.flags==0x846&&!b.num_of_fragments[0]);
+ be201_scan::iwl_scan_req_umac_v18 fragmented{};
+ assert(be201::passiveScan(fragmented,{nvm,sizeof nvm},mac,true,0,110,true));
+ auto &f=fragmented.scan_params.general_params;
+ assert(f.flags==0x84e && f.max_out_of_time[0]==44 && f.suspend_time[0]==95 && f.num_of_fragments[0]==3);
+ assert(f.passive_dwell[0]==110 && !f.num_of_fragments[1]);
+ // Exactly the Linux fragmented flag/timing/coverage fields may differ.
+ auto normalized=fragmented;auto &g=normalized.scan_params.general_params;
+ g.flags&=~(1U<<3);g.max_out_of_time[0]=120;g.suspend_time[0]=120;g.num_of_fragments[0]=0;
+ assert(!memcmp(&normalized,&connected,sizeof connected));
+ assert(!be201::passiveScan(fragmented,{nvm,sizeof nvm},mac,false,0,110,true));
+ assert(!be201::passiveScan(fragmented,{nvm,sizeof nvm},mac,true,124,110,true));
+ assert(!be201::passiveScan(fragmented,{nvm,sizeof nvm},mac,true,0,220,true));
  nvm[0]=1;assert(!be201::passiveScan(connected,{nvm,sizeof nvm},mac,true));
  puts("Connected scans return home between passive dwells; unassociated payload/channel/DFS/fragmentation policy unchanged");
 }

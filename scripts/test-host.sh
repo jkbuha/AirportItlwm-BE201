@@ -35,3 +35,5 @@ python3 tests/test-firmware-reorder-control.py
 python3 tests/test-eapol-priority.py
 
 python3 tests/test-airport-control-port.py
+
+python3 tests/test-fragmented-scan.py

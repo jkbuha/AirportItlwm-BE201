@@ -60,6 +60,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned cacheScanRequests=0,roamScanRequests=0,cacheScanReused=0;
     be201_airport::ScanTraffic scanTraffic{};
     unsigned trafficScanDeferred=0;
+    unsigned fragmentedScanRequests=0;
+    bool scanFragmented=false;
     unsigned localDeauths=0,localDisassocs=0,lastLocalDisconnectReason=0;
     unsigned foreignLinkFrames=0;
 
@@ -134,7 +136,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage85");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage86");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -146,6 +148,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201RoamScanRequests",roamScanRequests,32);
         controller->setProperty("BE201CacheScanReused",cacheScanReused,32);
         controller->setProperty("BE201TrafficScanDeferred",trafficScanDeferred,32);
+        controller->setProperty("BE201FragmentedScanRequests",fragmentedScanRequests,32);
+        controller->setProperty("BE201ScanFragmented",scanFragmented);
         controller->setProperty("BE201LocalDeauths",localDeauths,32);
         controller->setProperty("BE201LocalDisassocs",localDisassocs,32);
         controller->setProperty("BE201LastLocalDisconnectReason",lastLocalDisconnectReason,32);
@@ -629,11 +633,14 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         auto request=static_cast<be201_scan::iwl_scan_req_umac_v18*>(IOMalloc(sizeof(be201_scan::iwl_scan_req_umac_v18)));
         if(!request)return ENOMEM;
         scanAssociated=associated && authorized && ic()->ic_state==IEEE80211_S_RUN;
-        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110);
+        uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
+        scanFragmented=scanAssociated && !survey.enabled && scanTraffic.busy(now);
+        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110,scanFragmented);
         if(valid){++scanRequests;if(scanAssociated)++associatedScanRequests;
-            BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u\n",
+            if(scanFragmented)++fragmentedScanRequests;
+            BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u fragments=%u\n",
                 scanAssociated,request->scan_params.channel_params.count,
-                request->scan_params.general_params.max_out_of_time[0],request->scan_params.general_params.suspend_time[0],unsigned(ic()->ic_state));}
+                request->scan_params.general_params.max_out_of_time[0],request->scan_params.general_params.suspend_time[0],unsigned(ic()->ic_state),request->scan_params.general_params.num_of_fragments[0]);}
         scanning=valid;
         int result=valid?command(13,1,request,sizeof(*request)):EINVAL;
         IOFree(request,sizeof(*request));if(result){scanning=false;++scanFailures;}publish();publishLog();return result;

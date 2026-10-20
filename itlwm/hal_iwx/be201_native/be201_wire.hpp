@@ -36,7 +36,8 @@ inline bool macAddress(uint32_t a,uint32_t b,uint8_t out[6]){
  out[0]=uint8_t(a>>24);out[1]=uint8_t(a>>16);out[2]=uint8_t(a>>8);out[3]=uint8_t(a);out[4]=uint8_t(b>>8);out[5]=uint8_t(b);
  unsigned any=0;for(unsigned i=0;i<6;++i)any|=out[i];return any&&!(out[0]&1);
 }
-inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint8_t mac[6],bool associated=false,unsigned selected=0,unsigned dwell=110){
+inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint8_t mac[6],bool associated=false,unsigned selected=0,unsigned dwell=110,bool fragmented=false){
+ if(fragmented && (!associated || selected || dwell!=110))return false;
  if((dwell!=110 && dwell!=220) || (selected && !(be201_airport::nvmLegacyProfile(nvm.data,nvm.size,selected)&1)))return false;
  NvmInfo info;if(!nvmInfo(nvm,info)||!info.channels)return false;
  memset(&s,0,sizeof(s));s.ooc_priority=6;
@@ -45,9 +46,14 @@ inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint
  p.general_params.passive_dwell[0]=uint8_t(dwell);p.general_params.passive_dwell[1]=uint8_t(dwell);
  p.general_params.adwell_default_2g=2;p.general_params.adwell_default_5g=8;p.general_params.adwell_default_social_chn=10;
  p.general_params.adwell_max_budget=300;p.general_params.scan_priority=6;
- // Linux mld scan.c uses MILD timing under traffic: return to the AP between
- // passive channel dwells. Unassociated scans retain the original full sweep.
+ // Linux mld scan.c MILD timing for ordinary associated scans. High-load
+ // scans use FRAGMENTED timing and three fragments for passive coverage.
  if(associated){p.general_params.max_out_of_time[0]=dwell==220?240:120;p.general_params.suspend_time[0]=120;}
+ if(fragmented){
+  p.general_params.flags|=1U<<3; // IWL_UMAC_SCAN_GEN_FLAGS_V2_FRAGMENTED_LMAC1
+  p.general_params.max_out_of_time[0]=44;p.general_params.suspend_time[0]=95;
+  p.general_params.num_of_fragments[0]=3;
+ }
 
  for(unsigned index=0;index<be201_airport::LegacyNvmCount;++index){
   unsigned ch=be201_airport::LegacyNvmChannels[index];
