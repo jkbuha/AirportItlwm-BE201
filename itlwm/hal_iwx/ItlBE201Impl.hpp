@@ -143,7 +143,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             be201_airport::nvm32(nvm+24),be201_airport::nvm32(nvm+8));
     }
     int boot(){
-        scanRegulatory.reset();regulatoryHint.reset();++regulatoryEpoch;regulatoryAttemptEpoch=0;scanActiveChannels=0;
+        scanRegulatory.reset();regulatoryHint.reset();regulatoryVersion=0;++regulatoryEpoch;regulatoryAttemptEpoch=0;scanActiveChannels=0;
         tlcFlags=0;macPowerApplied=false;macKeepAlive=0;macPowerLastResult=0;
         clearRxBA();readyFlag=false;failure=0;closing=false;scanning=false;
         linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;
@@ -701,7 +701,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         struct Stop {State *self;bool safe;} value{this,safe};
         gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
             auto value=static_cast<Stop*>(argument);auto self=value->self;
-            ml_purge(&self->rxBatch);self->scanRegulatory.reset();self->regulatoryHint.reset();++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;self->failure=ENXIO;self->scanning=false;
+            ml_purge(&self->rxBatch);self->scanRegulatory.reset();self->regulatoryHint.reset();self->regulatoryVersion=0;++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;self->failure=ENXIO;self->scanning=false;
             self->ic()->ic_ac.ac_if.if_flags&=~IFF_RUNNING;
             if(value->safe){
                 self->commands.verifiedShutdown();self->keyState.reset();self->pendingKeyDelete=0;

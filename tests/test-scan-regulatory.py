@@ -88,4 +88,4 @@ with tempfile.TemporaryDirectory()as d:
  subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-I'+str(r),'-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test'),str(p/'fw.bin')],env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'),check=True)
 assert engine.index('callbacks.regulatory(static_cast')<engine.index('callbacks.ready(mac,')
-assert 'self->regulatoryHint.reset();++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;' in s
+assert 'self->regulatoryHint.reset();self->regulatoryVersion=0;++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;' in s
