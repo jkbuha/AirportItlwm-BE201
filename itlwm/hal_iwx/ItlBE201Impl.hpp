@@ -8,6 +8,7 @@
 #include "BE201LegacyRate.hpp"
 #include "BE201ScanFrame.hpp"
 #include "BE201ScanSurvey.hpp"
+#include "BE201ScanTraffic.hpp"
 #include <IOKit/IOTimerEventSource.h>
 #include <libkern/zlib.h>
 #include "be201_native/firmware106.inc"
@@ -57,6 +58,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     bool scanAssociated=false;
     uint64_t lastScanCompletedNs=0;
     unsigned cacheScanRequests=0,roamScanRequests=0,cacheScanReused=0;
+    be201_airport::ScanTraffic scanTraffic{};
+    unsigned trafficScanDeferred=0;
     unsigned localDeauths=0,localDisassocs=0,lastLocalDisconnectReason=0;
     unsigned foreignLinkFrames=0;
 
@@ -131,7 +134,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage84");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage85");
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -142,6 +145,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201CacheScanRequests",cacheScanRequests,32);
         controller->setProperty("BE201RoamScanRequests",roamScanRequests,32);
         controller->setProperty("BE201CacheScanReused",cacheScanReused,32);
+        controller->setProperty("BE201TrafficScanDeferred",trafficScanDeferred,32);
         controller->setProperty("BE201LocalDeauths",localDeauths,32);
         controller->setProperty("BE201LocalDisassocs",localDisassocs,32);
         controller->setProperty("BE201LastLocalDisconnectReason",lastLocalDisconnectReason,32);
@@ -974,6 +978,8 @@ void ItlBE201::watchdog(struct _ifnet *ifp){
     auto self=static_cast<ItlBE201*>(ifp->if_softc);if(!self->state)return;
     self->getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto self=static_cast<ItlBE201*>(argument);if(!self->state->closing)ieee80211_watchdog(&self->com.ic_ac.ac_if);
+        uint64_t trafficStamp,trafficNow;clock_get_uptime(&trafficStamp);absolutetime_to_nanoseconds(trafficStamp,&trafficNow);
+        self->state->scanTraffic.sample(trafficNow,self->state->rxDataBytes,self->state->txFrames);
         if(self->state->reorderTrialDeadline){
             uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
             if(now>=self->state->reorderTrialDeadline)self->state->applyFirmwareReorder(false);
@@ -985,7 +991,9 @@ void ItlBE201::watchdog(struct _ifnet *ifp){
         if(self->state->htTrialDeadline){
             uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
             if(now>=self->state->htTrialDeadline){
-                if(self->setHTMode(false)==kIOReturnSuccess){BE201Log::append("BE201-AIRPORT HT trial timed out; returning to legacy\n");self->state->publishLog();}
+                const bool widthTrial=self->state->width40Enabled;
+                IOReturn result=widthTrial?self->setWidthMode(false):self->setHTMode(false);
+                if(result==kIOReturnSuccess){BE201Log::append("BE201-AIRPORT trial timed out; returning to %s\n",widthTrial?"HT20":"legacy");self->state->publishLog();}
             }
         }
         self->state->publish();return kIOReturnSuccess;
@@ -1002,8 +1010,13 @@ int ItlBE201::backgroundScan(ieee80211com *ic){
     // returns cached results. Never defer genuine roaming or weak-link scans.
     if(!state->survey.enabled && cache && state->associated && state->authorized && ic->ic_state==IEEE80211_S_RUN &&
        ic->ic_bss && ic->ic_node_checkrssi(ic,ic->ic_bss) && state->lastScanCompletedNs &&
-       now>=state->lastScanCompletedNs && now-state->lastScanCompletedNs<30000000000ULL){
-        ++state->cacheScanReused;state->publish();return EBUSY;
+       now>=state->lastScanCompletedNs){
+        const uint64_t age=now-state->lastScanCompletedNs;
+        const bool traffic=age>=30000000000ULL && age<60000000000ULL && state->scanTraffic.busy(now);
+        if(age<30000000000ULL || traffic){
+            if(traffic)++state->trafficScanDeferred;
+            ++state->cacheScanReused;state->publish();return EBUSY;
+        }
     }
     state->pendingBackground=true;state->transitionTimer->setTimeoutMS(0);return 0;
 }

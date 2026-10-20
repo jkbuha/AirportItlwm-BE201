@@ -6,6 +6,7 @@ s=(r/'itlwm/hal_iwx/ItlBE201Impl.hpp').read_text();a=s.index('int ItlBE201::back
 method=s[a:b]
 fixture=r'''
 #include <cassert>
+#include "itlwm/hal_iwx/BE201ScanTraffic.hpp"
 #include <cstdint>
 #include <cerrno>
 #include <cstdio>
@@ -15,7 +16,7 @@ uint64_t now=100000000000ULL;
 void clock_get_uptime(uint64_t*t){*t=now;}
 void absolutetime_to_nanoseconds(uint64_t t,uint64_t*out){*out=t;}
 struct Timer{unsigned calls=0;void setTimeoutMS(unsigned){++calls;}};
-struct State{struct {bool enabled=false;}survey;bool readyFlag=true,associated=true,authorized=true,pendingBackground=false;unsigned cacheScanRequests=0,roamScanRequests=0,cacheScanReused=0,published=0;uint64_t lastScanCompletedNs=90000000000ULL;Timer timer,*transitionTimer=&timer;void publish(){++published;}};
+struct State{be201_airport::ScanTraffic scanTraffic{};unsigned trafficScanDeferred=0;struct {bool enabled=false;}survey;bool readyFlag=true,associated=true,authorized=true,pendingBackground=false;unsigned cacheScanRequests=0,roamScanRequests=0,cacheScanReused=0,published=0;uint64_t lastScanCompletedNs=90000000000ULL;Timer timer,*transitionTimer=&timer;void publish(){++published;}};
 struct ieee80211com{void*ic_softc;unsigned ic_flags=1;int ic_state=4;void*ic_bss=this;bool healthy=true;bool(*ic_node_checkrssi)(ieee80211com*,void*)=[](ieee80211com*c,void*){return c->healthy;};};
 struct ItlBE201{State*state;static int backgroundScan(ieee80211com*);};
 '''+method+r'''
@@ -32,6 +33,18 @@ int main(){
  assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground);
  s.pendingBackground=false;ic.healthy=true;now=120000000000ULL;
  assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground); // exact freshness boundary
+ // Bulk traffic only extends healthy cache freshness to a bounded 60 seconds.
+ s.pendingBackground=false;s.lastScanCompletedNs=90000000000ULL;
+ s.scanTraffic.sample(now-1000000000ULL,0,0);s.scanTraffic.sample(now,131072,0);
+ assert(ItlBE201::backgroundScan(&ic)==EBUSY && !s.pendingBackground && s.trafficScanDeferred==1);
+ now=150000000000ULL;s.scanTraffic.sample(now-1000000000ULL,131072,0);s.scanTraffic.sample(now,262144,0);
+ assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground); // hard maximum, despite load
+ s.pendingBackground=false;now=120000000000ULL;s.scanTraffic.busyNs=now;
+ ic.healthy=false;assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground);
+ s.pendingBackground=false;ic.healthy=true;ic.ic_flags=0;
+ assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground);
+ s.pendingBackground=false;ic.ic_flags=1;s.scanTraffic.busyNs=now-2000000000ULL;
+ assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground); // idle again
  s.pendingBackground=false;s.lastScanCompletedNs=0;
  assert(!ItlBE201::backgroundScan(&ic)&&s.pendingBackground); // no cache
  s.readyFlag=false;assert(ItlBE201::backgroundScan(&ic)==ENXIO);
@@ -40,7 +53,7 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'test.cpp').write_text(fixture)
- subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
+ subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-I'+str(r),'-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'),check=True)
 # Firmware request has its own all-band channel list; RUN scan must retain ERP/mode.
 scan=s[s.index('    int startScan()'):s.index('    int authorize()')]
