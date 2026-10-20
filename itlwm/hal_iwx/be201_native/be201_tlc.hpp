@@ -14,6 +14,7 @@ inline bool tlcConfig(TlcConfigV6 &out,uint16_t rates,unsigned chains,const be20
  if(ht){if(!ht->valid())return false;if(ht->enabled){
   if(ht->mcs[1] && chains!=3)return false;
   out.width=uint8_t(ht->width);out.mode=1;out.htRates[0][0]=ht->mcs[0];out.htRates[1][0]=ht->mcs[1];out.sgi=uint8_t((ht->sgi?(1U<<ht->width):0)|(ht->sgi20?1U:0));
+  if(ht->ldpc)out.flags|=2; // IWL_TLC_MNG_CFG_FLAGS_LDPC_MSK
  }}
  return true; // HT20/40 only; no TX aggregation, zero TXOP limit
 }

@@ -41,3 +41,5 @@ python3 tests/test-fragmented-scan.py
 python3 tests/test-scan-ebs.py
 
 python3 tests/test-link-parameters.py
+
+python3 tests/test-ht-ldpc.py

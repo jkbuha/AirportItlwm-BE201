@@ -73,6 +73,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned rxBAPreAdvances=0;
     unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAAMSDUDrops=0,rxBAMatched=0;
     unsigned rxDataRate=0,rxDataHT=0,rxDataOther=0,rxMCS[16]{};uint64_t rxDataBytes=0;
+    be201_airport::HtRxCounts rxHTCounts{};unsigned tlcFlags=0;
     unsigned rxDropSamples=0,eapolPeerQueued=0,eapolPeerCompleted=0,eapolPeerFailed=0,eapolFallbackQueued=0;
     unsigned auditUnicast=0,auditGroup=0,auditQoS=0,auditPad=0,auditAMSDU=0;
     unsigned auditCurrentIV=0,auditAlternateIV=0,auditNeitherIV=0,auditNoEthernet=0;
@@ -119,7 +120,9 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             if(profile&16)channel.ic_flags|=IEEE80211_CHAN_DFS;
             if(band5)++high;else ++low;
         }
-        ic()->ic_htcaps=IEEE80211_HTCAP_SGI20|(IEEE80211_HTCAP_SMPS_DIS<<IEEE80211_HTCAP_SMPS_SHIFT);
+        // Linux's FM RF configuration (BE201) supports LDPC in HT. The shared
+        // net80211 parser intersects the AP's LDPC bit with this local flag.
+        ic()->ic_htcaps=IEEE80211_HTCAP_LDPC|IEEE80211_HTCAP_SGI20|(IEEE80211_HTCAP_SMPS_DIS<<IEEE80211_HTCAP_SMPS_SHIFT);
         if(htEnabled && width40Enabled && nvm40Channels)ic()->ic_htcaps|=IEEE80211_HTCAP_CBW20_40|IEEE80211_HTCAP_SGI40;
         memset(ic()->ic_sup_mcs,0,sizeof(ic()->ic_sup_mcs));
         if(rxChains)ic()->ic_sup_mcs[0]=255;if(rxChains==3)ic()->ic_sup_mcs[1]=255;
@@ -135,6 +138,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             be201_airport::nvm32(nvm+24),be201_airport::nvm32(nvm+8));
     }
     int boot(){
+        tlcFlags=0;
         clearRxBA();readyFlag=false;failure=0;closing=false;scanning=false;
         linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;
         linkLegacyTrial=false;linkTrialDeadline=0;linkLastResult=0;
@@ -147,7 +151,16 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage88");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage89");
+        controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
+        controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
+        controller->setProperty("BE201TLCFlags",tlcFlags,32);
+        controller->setProperty("BE201RXHTLDPCFrames",rxHTCounts.coding[1],32);
+        controller->setProperty("BE201RXHTBCCFrames",rxHTCounts.coding[0],32);
+        controller->setProperty("BE201RXHTSGIFrames",rxHTCounts.gi[1],32);
+        controller->setProperty("BE201RXHTLGIFrames",rxHTCounts.gi[0],32);
+        controller->setProperty("BE201RXHT20Frames",rxHTCounts.width[0],32);
+        controller->setProperty("BE201RXHT40Frames",rxHTCounts.width[1],32);
         controller->setProperty("BE201LinkLegacyTrial",linkLegacyTrial);
         controller->setProperty("BE201LinkParametersApplied",linkAppliedValid);
         controller->setProperty("BE201LinkAppliedLegacy",linkAppliedValid && appliedLink.legacy);
@@ -494,7 +507,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 self->rxDataBytes+=be201::le16(value->record);
                 self->rxDataRate=be201::le32(value->record+36); // pinned RX descriptor v3 rate_n_flags
                 unsigned mcs=0,halfMbps=0;
-                if(be201_airport::htRate(self->rxDataRate,mcs,halfMbps) && mcs<16){++self->rxDataHT;++self->rxMCS[mcs];}
+                if(be201_airport::htRate(self->rxDataRate,mcs,halfMbps) && mcs<16){++self->rxDataHT;++self->rxMCS[mcs];self->rxHTCounts.observe(self->rxDataRate);}
                 else ++self->rxDataOther;
             }
             unsigned baid=127,nssn=0,tid=16;bool drop=false;
@@ -711,7 +724,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(!be201_airport::mac(mac,bss,true,true)||!be201_airport::station(station,bss,true,true)||
             !be201::tlcConfig(tlc,uint16_t(bss.legacyRates),chains,&bss.ht))return EINVAL;
         int result=command(8,3,&mac,sizeof(mac));if(!result)result=command(10,3,&station,sizeof(station));
-        if(!result)result=command(15,5,&tlc,sizeof(tlc));if(!result){authorized=true;failure=0;}
+        if(!result)result=command(15,5,&tlc,sizeof(tlc));if(!result){tlcFlags=tlc.flags;authorized=true;failure=0;}
         BE201Log::append("BE201-AIRPORT authorize result=%d authorized=%u aid=%u\n",result,authorized,bss.aid);publishLog();return result;
     }
     be201_airport::LinkParameters selectedLinkParameters(){
@@ -763,7 +776,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 be201_airport::nvm40Offset(nvm,sizeof(nvm),bss.channel));
             valid=bss.ht.enabled && bss.ht.valid();
         }
-        BE201Log::append("BE201-AIRPORT HT enabled=%u negotiated=%u mcs=%x/%x sgi=%u smps_protect=%u width=%u control=%u\n",htEnabled,bss.ht.enabled,bss.ht.mcs[0],bss.ht.mcs[1],bss.ht.sgi,bss.ht.mimoProtection,bss.ht.width?40:20,bss.ht.control);
+        BE201Log::append("BE201-AIRPORT HT enabled=%u negotiated=%u mcs=%x/%x sgi=%u smps_protect=%u width=%u control=%u ldpc=%u\n",htEnabled,bss.ht.enabled,bss.ht.mcs[0],bss.ht.mcs[1],bss.ht.sgi,bss.ht.mimoProtection,bss.ht.width?40:20,bss.ht.control,bss.ht.ldpc);
         valid=valid && (be201_airport::nvmLegacyProfile(nvm,sizeof(nvm),bss.channel)&1);
         BE201Log::append("BE201-AIRPORT BSS valid=%u channel=%u rates=0x%x basic=0x%x advertised=%u rate_source=%u beacon_TU=%u mode=%u peer=%02x:%02x:%02x:%02x:%02x:%02x\n",valid,bss.channel,bss.legacyRates,bss.basicRates,bool(rateSource),rateSource,bss.beaconTU,unsigned(ic()->ic_curmode),bss.peer[0],bss.peer[1],bss.peer[2],bss.peer[3],bss.peer[4],bss.peer[5]);
         if(!valid)publishLog();return valid;
