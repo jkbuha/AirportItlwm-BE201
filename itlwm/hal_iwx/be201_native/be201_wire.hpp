@@ -43,6 +43,9 @@ inline bool passiveScan(be201_scan::iwl_scan_req_umac_v18 &s,View nvm,const uint
  NvmInfo info;if(!nvmInfo(nvm,info)||!info.channels)return false;
  memset(&s,0,sizeof(s));s.ooc_priority=6;
  auto &p=s.scan_params; p.general_params.flags=0x846; // FORCE_PASSIVE/PASS_ALL/ALL_RX/ITER_COMPLETE
+ // Linux mld enables ADAPTIVE_DWELL alongside its adwell parameters.
+ // Limit the change to ordinary associated scans; preserve initial/survey ABI.
+ if(associated && !selected && dwell==110)p.general_params.flags|=1U<<7;
  p.general_params.active_dwell[0]=10;p.general_params.active_dwell[1]=10;
  p.general_params.passive_dwell[0]=uint8_t(dwell);p.general_params.passive_dwell[1]=uint8_t(dwell);
  p.general_params.adwell_default_2g=2;p.general_params.adwell_default_5g=8;p.general_params.adwell_default_social_chn=10;

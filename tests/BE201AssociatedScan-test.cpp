@@ -12,15 +12,15 @@ int main(){
  assert(!a.max_out_of_time[0]&&!a.suspend_time[0]);
  assert(b.max_out_of_time[0]==120&&b.suspend_time[0]==120);
  assert(b.passive_dwell[0]<=b.max_out_of_time[0]);
- // The only firmware-payload differences are the verified timing words.
- a.max_out_of_time[0]=120;a.suspend_time[0]=120;
+ // Associated ordinary scans add adaptive dwell and verified timing words.
+ a.flags|=1U<<7;a.max_out_of_time[0]=120;a.suspend_time[0]=120;
  assert(!memcmp(&foreground,&connected,sizeof foreground));
  assert(connected.scan_params.channel_params.count==50);
- assert(b.flags==0x846&&!b.num_of_fragments[0]);
+ assert(b.flags==0x8c6&&!b.num_of_fragments[0]);
  be201_scan::iwl_scan_req_umac_v18 fragmented{};
  assert(be201::passiveScan(fragmented,{nvm,sizeof nvm},mac,true,0,110,true));
  auto &f=fragmented.scan_params.general_params;
- assert(f.flags==0x84e && f.max_out_of_time[0]==44 && f.suspend_time[0]==95 && f.num_of_fragments[0]==3);
+ assert(f.flags==0x8ce && f.max_out_of_time[0]==44 && f.suspend_time[0]==95 && f.num_of_fragments[0]==3);
  assert(f.passive_dwell[0]==110 && !f.num_of_fragments[1]);
  // Exactly the Linux fragmented flag/timing/coverage fields may differ.
  auto normalized=fragmented;auto &g=normalized.scan_params.general_params;

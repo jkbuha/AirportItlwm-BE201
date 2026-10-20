@@ -45,7 +45,7 @@ int main(){
  s.scanning=false;s.scanTraffic.sample(now-1000000000ULL,0,0);s.scanTraffic.sample(now,131072,0);
  assert(!s.startScan()&&s.scanFragmented&&s.fragmentedScanRequests==2);
  auto &g=s.captured.scan_params.general_params;
- assert(g.flags==0x84e&&g.num_of_fragments[0]==3&&g.max_out_of_time[0]==44&&g.suspend_time[0]==95);
+ assert(g.flags==0x8ce&&g.num_of_fragments[0]==3&&g.max_out_of_time[0]==44&&g.suspend_time[0]==95);
  s.scanning=false;s.survey.enabled=true;
  assert(!s.startScan()&&!s.scanFragmented&&s.captured.scan_params.channel_params.count==1);
  s.scanning=false;s.survey.longDwell=true;
