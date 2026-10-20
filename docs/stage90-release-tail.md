@@ -36,3 +36,13 @@ Wi-Fi server airtime from receive performance. Its16MiB requests received HTTP40
 and aborted before any width change. These are endpoint/test failures, not Wi-Fi
 transfer failures; they provide no20/40MHz performance comparison. A separate4MiB
 curl request succeeded, but it is too short to establish sustained throughput.
+
+
+The first hardware build (`a7161d8`, Mach-O UUID
+`67CA7510-5348-35A6-9AE9-CD21A7DE5CEA`) retains a stale stage89 runtime
+label while its Info.plist identifies stage90. The loaded UUID distinguishes it
+from actual stage89 (`FE8BAA78-194B-3384-9E0F-C928985B4C10`). Live tests require
+the exact stage90 UUID and preserve the reported label in evidence. The source
+label is corrected for the next build; a regression now requires agreement
+between Info.plist, runtime publication and the control helper. This correction
+does not change the receive fix and does not require an immediate test reboot.

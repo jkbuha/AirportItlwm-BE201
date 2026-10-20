@@ -16,6 +16,7 @@ python3 tests/test-tx-wakeup.py
 
 python3 tests/test-rx-batch.py
 python3 tests/test-rx-release-tail.py
+python3 tests/test-integration-version.py
 
 python3 tests/test-ht-trial.py
 
