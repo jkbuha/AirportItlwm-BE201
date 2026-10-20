@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+#pragma once
+// Included after the native scan wire builder and endian helpers.
+namespace be201 {
+// Firmware106 advertises MCC response version9, using the packed v8 layout
+// consumed by pinned Linux mld/mcc.c. Never infer permission from NVM alone.
+struct ScanRegulatory {
+ bool valid=false;unsigned count=0,status=0,source=0;uint16_t mcc=0,profiles[115]{};
+ void reset(){valid=false;count=status=source=0;mcc=0;memset(profiles,0,sizeof profiles);}
+ bool load(View reply,unsigned version){
+  reset();if(version!=9 || !reply.data || reply.size<24)return false;
+  unsigned n=le32(reply.data+20),result=le32(reply.data);uint16_t country=le16(reply.data+4);
+  unsigned origin=reply.data[16],a=country>>8,b=country&255;
+  bool alpha=(a>='A' && a<='Z' && b>='A' && b<='Z') || country==0x3030;
+  if((n!=110 && n!=115) || reply.size!=24+size_t(n)*4 || result>1 || !alpha || country==0x5a5a ||
+     !((origin<=7 && origin!=6) || origin==9 || origin==16))return false;
+  for(unsigned i=0;i<n;++i)profiles[i]=uint16_t(le32(reply.data+24+4*i));
+  count=n;status=result;source=origin;mcc=country;valid=true;return true;
+ }
+ bool permits(View nvm,unsigned channel)const{
+  if(!valid || !nvm.data || nvm.size!=488 || count!=le32(nvm.data+24))return false;
+  unsigned index=be201_airport::legacyNvmIndex(channel);
+  if(index>=be201_airport::LegacyNvmCount || index>=count)return false;
+  unsigned hardware=be201_airport::nvmLegacyProfile(nvm.data,nvm.size,channel),current=profiles[index];
+  const unsigned required=1U|8U; // VALID and ACTIVE; RADAR stays passive.
+  return (hardware&required)==required && (current&required)==required && !((hardware|current)&16U);
+ }
+ unsigned activeCount(View nvm)const{
+  unsigned result=0;for(unsigned i=0;i<be201_airport::LegacyNvmCount;++i)
+   if(permits(nvm,be201_airport::LegacyNvmChannels[i]))++result;return result;
+ }
+};
+// A complete wildcard probe: 24-byte management header + empty SSID,
+// then band-specific supported/extended rates. No invented HT/VHT/HE IEs.
+inline void wildcardProbe(be201_scan::iwl_scan_probe_req &probe,const uint8_t mac[6]){
+ memset(&probe,0,sizeof probe);probe.mac_header.len=26;
+ probe.buf[0]=0x40;memset(probe.buf+4,255,6);memcpy(probe.buf+10,mac,6);memset(probe.buf+16,255,6);
+ const uint8_t low[]={1,8,2,4,11,22,12,18,24,36,50,4,48,72,96,108};
+ const uint8_t high[]={1,8,12,18,24,36,48,72,96,108};
+ probe.band_data[0].offset=26;probe.band_data[0].len=sizeof low;memcpy(probe.buf+26,low,sizeof low);
+ probe.band_data[1].offset=26+sizeof low;probe.band_data[1].len=sizeof high;memcpy(probe.buf+26+sizeof low,high,sizeof high);
+}
+inline unsigned enableActiveScan(be201_scan::iwl_scan_req_umac_v18 &request,View nvm,
+                                const uint8_t mac[6],const ScanRegulatory &reg,bool connected){
+ if(!connected || !reg.valid || !mac || (mac[0]&1))return 0;
+ auto &p=request.scan_params;unsigned count=0;
+ // Do not turn diagnostic surveys or initial scans into active scans.
+ if(!(p.general_params.flags&(1U<<3)) || p.general_params.passive_dwell[0]!=110 ||
+    !p.channel_params.count || p.channel_params.count>SCAN_MAX_NUM_CHANS_V4)return 0;
+ unsigned any=0;for(unsigned i=0;i<6;++i)any|=mac[i];if(!any)return 0;
+ for(unsigned i=0;i<p.channel_params.count && i<SCAN_MAX_NUM_CHANS_V4;++i){
+  auto &channel=p.channel_params.channel_config[i];
+  if(reg.permits(nvm,channel.channel_num)){channel.flags|=1U;++count;}
+ }
+ if(count){
+  p.general_params.flags&=~(1U<<11); // Per-channel SSID bit0 selects wildcard probing.
+  p.general_params.flags|=1U<<7; // Linux adaptive dwell, active channels only.
+  wildcardProbe(p.probe_params.preq,mac);
+  // direct_scan[0] is the zero-length wildcard SSID; all remaining bits are zero.
+ }
+ return count;
+}
+}

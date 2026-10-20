@@ -30,6 +30,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     be201_airport::TxQueue::Frame frameWorkspace{};
     uint8_t validationWorkspace[2368]{};
     uint8_t nvm[488]{};
+    be201::ScanRegulatory scanRegulatory;unsigned scanActiveChannels=0,regulatoryEvents=0;
     Queues queues{};
     IOTimerEventSource *transitionTimer=nullptr;
     int (*stackNewState)(ieee80211com *,ieee80211_state,int)=nullptr;
@@ -139,6 +140,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             be201_airport::nvm32(nvm+24),be201_airport::nvm32(nvm+8));
     }
     int boot(){
+        scanRegulatory.reset();scanActiveChannels=0;
         tlcFlags=0;macPowerApplied=false;macKeepAlive=0;macPowerLastResult=0;
         clearRxBA();readyFlag=false;failure=0;closing=false;scanning=false;
         linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;
@@ -152,10 +154,17 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage94");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage95");
         controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
         controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
+        controller->setProperty("BE201ScanActiveChannels",scanActiveChannels,32);
+        controller->setProperty("BE201RegulatoryValid",scanRegulatory.valid);
+        controller->setProperty("BE201RegulatoryChannelCount",scanRegulatory.count,32);
+        controller->setProperty("BE201RegulatoryActiveChannels",scanRegulatory.activeCount({nvm,sizeof nvm}),32);
+        controller->setProperty("BE201RegulatoryEvents",regulatoryEvents,32);
+        char country[3]={char(scanRegulatory.mcc>>8),char(scanRegulatory.mcc),0};
+        controller->setProperty("BE201RegulatoryCountry",scanRegulatory.valid?country:"unknown");
         controller->setProperty("BE201MacPowerApplied",macPowerApplied && readyFlag && associated && authorized);
         controller->setProperty("BE201MacPowerKeepAliveSeconds",macKeepAlive,32);
         controller->setProperty("BE201MacPowerFlags",static_cast<uint64_t>(0),32);
@@ -347,6 +356,15 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return outcome!=Unsafe;
     }
     bool stopping() override{return worker.stopRequested();}
+    void regulatory(const uint8_t *data,unsigned bytes,unsigned version) override{
+        struct Value{State *self;const uint8_t *data;unsigned bytes,version;}value{this,data,bytes,version};
+        gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+            auto v=static_cast<Value*>(argument);auto self=v->self;
+            self->scanRegulatory.load({v->data,v->bytes},v->version);++self->regulatoryEvents;
+            BE201Log::append("BE201-REG valid=%u version=%u bytes=%u mcc=0x%x status=%u source=%u channels=%u\n",self->scanRegulatory.valid,v->version,v->bytes,self->scanRegulatory.mcc,self->scanRegulatory.status,self->scanRegulatory.source,self->scanRegulatory.count);
+            self->publish();self->publishLog();return kIOReturnSuccess;
+        },&value);
+    }
     struct Ready {State *self;const uint8_t *mac,*nvm;unsigned bytes;Queues queues;};
     void ready(const uint8_t mac[6],const uint8_t *info,unsigned bytes,Queues queueInfo) override{
         Ready value{this,mac,info,bytes,queueInfo};
@@ -667,7 +685,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         struct Stop {State *self;bool safe;} value{this,safe};
         gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
             auto value=static_cast<Stop*>(argument);auto self=value->self;
-            ml_purge(&self->rxBatch);self->readyFlag=false;self->failure=ENXIO;self->scanning=false;
+            ml_purge(&self->rxBatch);self->scanRegulatory.reset();self->scanActiveChannels=0;self->readyFlag=false;self->failure=ENXIO;self->scanning=false;
             self->ic()->ic_ac.ac_if.if_flags&=~IFF_RUNNING;
             if(value->safe){
                 self->commands.verifiedShutdown();self->keyState.reset();self->pendingKeyDelete=0;
@@ -718,12 +736,13 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         scanEbs=scanEbsPolicy.use(scanAssociated,survey.enabled,scanFragmented);
         scanSuccessful=true;
         bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110,scanFragmented,scanEbs);
+        scanActiveChannels=valid?be201::enableActiveScan(*request,{nvm,sizeof nvm},ic()->ic_myaddr,scanRegulatory,scanAssociated && !survey.enabled):0;
         if(valid){++scanRequests;if(scanAssociated)++associatedScanRequests;
             if(scanFragmented)++fragmentedScanRequests;
             if(scanEbs)++scanEbsRequests;
-            BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u fragments=%u ebs=%u\n",
+            BE201Log::append("BE201-SCAN start associated=%u channels=%u max_out_ms=%u suspend_ms=%u state=%u fragments=%u ebs=%u active=%u flags=0x%x\n",
                 scanAssociated,request->scan_params.channel_params.count,
-                request->scan_params.general_params.max_out_of_time[0],request->scan_params.general_params.suspend_time[0],unsigned(ic()->ic_state),request->scan_params.general_params.num_of_fragments[0],scanEbs);}
+                request->scan_params.general_params.max_out_of_time[0],request->scan_params.general_params.suspend_time[0],unsigned(ic()->ic_state),request->scan_params.general_params.num_of_fragments[0],scanEbs,scanActiveChannels,request->scan_params.general_params.flags);}
         scanning=valid;
         int result=valid?command(13,1,request,sizeof(*request)):EINVAL;
         IOFree(request,sizeof(*request));if(result){scanning=false;++scanFailures;if(scanEbs && !scanEbsPolicy.failed){scanEbsPolicy.failed=true;++scanEbsFallbacks;}}publish();publishLog();return result;

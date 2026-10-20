@@ -184,6 +184,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
     bool nativeValid = be201::parseFirmware({image, size}, *verified) && verified->major == 106 && verified->aliveVersion == 8;
     IOFree(verified, sizeof(be201::Firmware));
     unsigned tlcVersion=0;nativeValid=nativeValid&&be201::firmwareCommandVersion({image,size},15,5,tlcVersion)&&tlcVersion==6;
+    unsigned mccNotificationVersion=0;be201::firmwareCommandVersion({image,size},0xc8,1,mccNotificationVersion,true);
     unsigned macPowerVersion=0;nativeValid=nativeValid&&be201::firmwareCommandVersion({image,size},0xa9,1,macPowerVersion)&&macPowerVersion==3;
     if (!nativeValid) { XYLog("BE201-NATIVE stage1 shared native firmware parser rejected image\n"); return BE201NativeEngineCallbacks::SafeFailure; }
     be201::Lifetime dmaLife;
@@ -643,7 +644,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                                 const unsigned opcodes[12]={0,0x98,0x9b,0xc8,1,4,0x77,0x0c,8,9,0x0b,0x17},groups[12]={2,1,1,1,2,4,1,1,3,3,3,5};
                                 if(packet[4]==opcodes[configReplied] && packet[5]==groups[configReplied]){
                                     if(!configReplied){smemLength=length-4;memcpy(mappings[smemCapture].memory->getBytesNoCopy(),packet+8,smemLength);}
-                                    if(configReplied==3){mccLength=length-4;memcpy(mappings[mccCapture].memory->getBytesNoCopy(),packet+8,mccLength);}
+                                    if(configReplied==3){if(length-4>4096){rxInvalid=true;break;}mccLength=length-4;memcpy(mappings[mccCapture].memory->getBytesNoCopy(),packet+8,mccLength);}
                                     if(configReplied==11)auxQueueValid=be201::queueResponse({packet+8,length-4},auxQid,auxFlags,auxPointer);
                                     if(length-4>=4)configStatus[configReplied]=be201::le32(packet+8);
                                     XYLog("BE201-NATIVE stage15 config ACK step=%u opcode=%02x group=%02x seq=%u payload=%u\n",configReplied,packet[4],packet[5],seq,length-4);
@@ -651,6 +652,10 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                                 }
                             }
 
+                            // Firmware changed its regulatory source: discard cached active-scan permission.
+                            if(packet[4]==0xc9 && (packet[5]==0 || packet[5]==1)){
+                                if(booted)callbacks.regulatory(nullptr,0,0);else mccLength=0;
+                            }
                             if (booted && commandPending && seq == commandSequence &&
                                 packet[4] == workScratch.command.opcode &&
                                 (packet[5] ? packet[5] : 1) == workScratch.command.group) {
@@ -809,6 +814,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
                             if(!macValid || !auxQueueValid || auxPointer || peerTx<0 || peerByteCounts<0 ||
                                 dataTx<0 || dataByteCounts<0 || wpaArena<0 || authData<0 || postScanCommands<0) {rxInvalid=true;break;}
                             booted=true;
+                            callbacks.regulatory(static_cast<uint8_t*>(mappings[mccCapture].memory->getBytesNoCopy()),mccLength,mccNotificationVersion);
                             callbacks.ready(mac,static_cast<uint8_t*>(mappings[nvmCapture].memory->getBytesNoCopy()),
                                 nvmLength,{mappings[peerByteCounts].address,mappings[peerTx].address,
                                     mappings[dataByteCounts].address,mappings[dataTx].address});

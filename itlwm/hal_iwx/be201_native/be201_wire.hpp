@@ -296,3 +296,5 @@ static_assert(sizeof(be201_mac::iwl_sec_key_cmd)==80,"native SEC_KEY_CMD v1 ABI"
 
 #include "be201_tlc.hpp"
 #include "be201_mac_power.hpp"
+
+#include "be201_active_scan.hpp"

@@ -18,11 +18,11 @@ inline bool tlcConfig(TlcConfigV6 &out,uint16_t rates,unsigned chains,const be20
  }}
  return true; // HT20/40 only; no TX aggregation, zero TXOP limit
 }
-inline bool firmwareCommandVersion(View image,unsigned command,unsigned group,unsigned &version){
+inline bool firmwareCommandVersion(View image,unsigned command,unsigned group,unsigned &version,bool notification=false){
  if(image.size<88)return false;for(size_t pos=88;pos<image.size;){if(image.size-pos<8)return false;
   unsigned tag=le32(image.data+pos),bytes=le32(image.data+pos+4);pos+=8;
   size_t padded=(size_t(bytes)+3)&~size_t(3);if(padded>image.size-pos)return false;
-  if(tag==48){if(bytes%4)return false;for(unsigned off=0;off<bytes;off+=4){auto entry=image.data+pos+off;if(entry[0]==command&&entry[1]==group){version=entry[2];return true;}}}
+  if(tag==48){if(bytes%4)return false;for(unsigned off=0;off<bytes;off+=4){auto entry=image.data+pos+off;if(entry[0]==command&&entry[1]==group){version=entry[notification?3:2];return true;}}}
   pos+=padded;
  }return false;
 }

@@ -8,6 +8,7 @@ public:
     enum Outcome { SafeFailure, Stopped, Unsafe };
     virtual bool stopping() = 0;
     // Value copies only; the callback may not retain NVM/RX/DMA pointers.
+    virtual void regulatory(const uint8_t *,unsigned,unsigned){}
     virtual void ready(const uint8_t mac[6], const uint8_t *nvm, unsigned bytes, Queues queues) = 0;
     virtual void receive(const uint8_t *record, unsigned bytes) = 0;
     virtual void flushReceive() = 0;

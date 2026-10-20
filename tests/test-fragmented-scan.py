@@ -27,7 +27,7 @@ struct State{
  IC context;IC*ic(){return &context;}
  bool associated=true,authorized=true,scanning=false,scanAssociated=false,scanFragmented=false;
  unsigned scanRequests=0,associatedScanRequests=0,fragmentedScanRequests=0,scanFailures=0,commands=0;
- int commandResult=0;uint8_t nvm[488]{};be201_airport::ScanTraffic scanTraffic;
+ int commandResult=0;uint8_t nvm[488]{};be201::ScanRegulatory scanRegulatory;unsigned scanActiveChannels=0;be201_airport::ScanTraffic scanTraffic;
  struct{bool enabled=false,longDwell=false;unsigned channel=124;}survey;
  be201_scan::iwl_scan_req_umac_v18 captured{};
  void publish(){}void publishLog(){}
@@ -60,6 +60,15 @@ int main(){
  assert(s.startScan()==5&&!s.scanning&&s.scanFailures==1);
  allocationFails=true;unsigned count=s.commands;
  assert(s.startScan()==ENOMEM&&s.commands==count&&allocations==frees);
+ allocationFails=false;s.commandResult=0;s.scanning=false;s.associated=s.authorized=true;
+ s.context.ic_state=IEEE80211_S_RUN;
+ uint8_t reg[24+110*4]{};reg[4]='B';reg[5]='G';reg[16]=16;reg[20]=110;
+ for(unsigned i=0;i<110;++i){reg[24+4*i]=9;s.nvm[28+4*i]=9;}
+ assert(s.scanRegulatory.load({reg,sizeof reg},9));
+ assert(!s.startScan()&&s.scanActiveChannels==50&&g.flags==0xce);
+ assert(s.captured.scan_params.probe_params.preq.band_data[0].len==16);
+ s.scanning=false;s.scanRegulatory.reset();
+ assert(!s.startScan()&&!s.scanActiveChannels&&g.flags==0x8ce);
  puts("Actual scan entry: idle-before-traffic and busy fragmentation, initial/survey exclusions, ABI bytes, duplicate guard and failure cleanup passed");
 }
 '''
