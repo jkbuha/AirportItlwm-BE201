@@ -30,7 +30,10 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     be201_airport::TxQueue::Frame frameWorkspace{};
     uint8_t validationWorkspace[2368]{};
     uint8_t nvm[488]{};
-    be201::ScanRegulatory scanRegulatory;unsigned scanActiveChannels=0,regulatoryEvents=0;
+    be201::ScanRegulatory scanRegulatory;be201::ScanMccHint regulatoryHint;
+    unsigned scanActiveChannels=0,regulatoryEvents=0,regulatoryVersion=0,regulatoryIgnored=0;
+    unsigned regulatoryRefreshes=0,regulatoryRefreshFailures=0,regulatoryStale=0;
+    uint64_t regulatoryEpoch=1,regulatoryAttemptEpoch=0;bool regulatoryRefreshing=false;
     Queues queues{};
     IOTimerEventSource *transitionTimer=nullptr;
     int (*stackNewState)(ieee80211com *,ieee80211_state,int)=nullptr;
@@ -140,7 +143,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             be201_airport::nvm32(nvm+24),be201_airport::nvm32(nvm+8));
     }
     int boot(){
-        scanRegulatory.reset();scanActiveChannels=0;
+        scanRegulatory.reset();regulatoryHint.reset();++regulatoryEpoch;regulatoryAttemptEpoch=0;scanActiveChannels=0;
         tlcFlags=0;macPowerApplied=false;macKeepAlive=0;macPowerLastResult=0;
         clearRxBA();readyFlag=false;failure=0;closing=false;scanning=false;
         linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;
@@ -154,7 +157,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage95");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage96");
         controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
         controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
@@ -163,6 +166,10 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201RegulatoryChannelCount",scanRegulatory.count,32);
         controller->setProperty("BE201RegulatoryActiveChannels",scanRegulatory.activeCount({nvm,sizeof nvm}),32);
         controller->setProperty("BE201RegulatoryEvents",regulatoryEvents,32);
+        controller->setProperty("BE201RegulatoryIgnoredWifiHints",regulatoryIgnored,32);
+        controller->setProperty("BE201RegulatoryRefreshes",regulatoryRefreshes,32);
+        controller->setProperty("BE201RegulatoryRefreshFailures",regulatoryRefreshFailures,32);
+        controller->setProperty("BE201RegulatoryStaleReplies",regulatoryStale,32);
         char country[3]={char(scanRegulatory.mcc>>8),char(scanRegulatory.mcc),0};
         controller->setProperty("BE201RegulatoryCountry",scanRegulatory.valid?country:"unknown");
         controller->setProperty("BE201MacPowerApplied",macPowerApplied && readyFlag && associated && authorized);
@@ -360,7 +367,16 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         struct Value{State *self;const uint8_t *data;unsigned bytes,version;}value{this,data,bytes,version};
         gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
             auto v=static_cast<Value*>(argument);auto self=v->self;
-            self->scanRegulatory.load({v->data,v->bytes},v->version);++self->regulatoryEvents;
+            ++self->regulatoryEvents;
+            if(!v->version){
+                be201::ScanMccHint hint;hint.load({v->data,v->bytes});
+                BE201Log::append("BE201-REG hint valid=%u mcc=0x%x source=%u associated=%u\n",hint.valid,hint.mcc,hint.source,self->associated);
+                // Match Linux: repeated Wi-Fi hints cannot replace an associated domain.
+                if(hint.valid && hint.source==5 && self->associated){++self->regulatoryIgnored;self->publish();self->publishLog();return kIOReturnSuccess;}
+                self->regulatoryHint=hint;self->scanRegulatory.reset();++self->regulatoryEpoch;
+            }else{
+                self->regulatoryVersion=v->version;self->scanRegulatory.load({v->data,v->bytes},v->version);++self->regulatoryEpoch;
+            }
             BE201Log::append("BE201-REG valid=%u version=%u bytes=%u mcc=0x%x status=%u source=%u channels=%u\n",self->scanRegulatory.valid,v->version,v->bytes,self->scanRegulatory.mcc,self->scanRegulatory.status,self->scanRegulatory.source,self->scanRegulatory.count);
             self->publish();self->publishLog();return kIOReturnSuccess;
         },&value);
@@ -685,7 +701,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         struct Stop {State *self;bool safe;} value{this,safe};
         gate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
             auto value=static_cast<Stop*>(argument);auto self=value->self;
-            ml_purge(&self->rxBatch);self->scanRegulatory.reset();self->scanActiveChannels=0;self->readyFlag=false;self->failure=ENXIO;self->scanning=false;
+            ml_purge(&self->rxBatch);self->scanRegulatory.reset();self->regulatoryHint.reset();++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;self->failure=ENXIO;self->scanning=false;
             self->ic()->ic_ac.ac_if.if_flags&=~IFF_RUNNING;
             if(value->safe){
                 self->commands.verifiedShutdown();self->keyState.reset();self->pendingKeyDelete=0;
@@ -720,8 +736,26 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(!result)(mgmt?managementAdded:dataAdded)=true;
         return result;
     }
+    void refreshRegulatory(){
+        if(scanRegulatory.valid || regulatoryRefreshing || regulatoryVersion!=9 ||
+           regulatoryAttemptEpoch==regulatoryEpoch || !readyFlag || closing)return;
+        regulatoryAttemptEpoch=regulatoryEpoch;
+        const uint64_t epoch=regulatoryEpoch,generation=transitionGeneration;
+        uint8_t request[28];regulatoryHint.command(request);
+        BE201CommandMailbox::Response reply{};regulatoryRefreshing=true;
+        int result=commands.exchangeReply(0xc8,1,request,sizeof request,reply);
+        regulatoryRefreshing=false;++regulatoryRefreshes;
+        if(epoch!=regulatoryEpoch || generation!=transitionGeneration || !readyFlag || closing){++regulatoryStale;return;}
+        if(result || !scanRegulatory.load({reply.payload,reply.bytes},regulatoryVersion))++regulatoryRefreshFailures;
+        BE201Log::append("BE201-REG refresh result=%d valid=%u bytes=%u mcc=0x%x source=%u channels=%u active=%u\n",result,scanRegulatory.valid,reply.bytes,scanRegulatory.mcc,scanRegulatory.source,scanRegulatory.count,scanRegulatory.activeCount({nvm,sizeof nvm}));
+        publish();publishLog();
+    }
     int startScan(){
-        if(scanning)return 0;
+        if(scanning || regulatoryRefreshing)return 0;
+        if(associated && authorized && ic()->ic_state==IEEE80211_S_RUN && !survey.enabled){
+            const uint64_t generation=transitionGeneration;refreshRegulatory();
+            if(generation!=transitionGeneration || !readyFlag || closing)return ECANCELED;
+        }
         // The firmware request contains all NVM channels independently of stack
         // mode. Keep negotiated RUN mode/ERP intact during associated scans.
         if(ic()->ic_state!=IEEE80211_S_RUN){

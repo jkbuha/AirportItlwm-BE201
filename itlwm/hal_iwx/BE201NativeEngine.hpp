@@ -654,7 +654,7 @@ static BE201NativeEngineCallbacks::Outcome be201RunNativeImage(IOPCIDevice *devi
 
                             // Firmware changed its regulatory source: discard cached active-scan permission.
                             if(packet[4]==0xc9 && (packet[5]==0 || packet[5]==1)){
-                                if(booted)callbacks.regulatory(nullptr,0,0);else mccLength=0;
+                                if(booted)callbacks.regulatory(packet+8,length-4,0);else mccLength=0;
                             }
                             if (booted && commandPending && seq == commandSequence &&
                                 packet[4] == workScratch.command.opcode &&

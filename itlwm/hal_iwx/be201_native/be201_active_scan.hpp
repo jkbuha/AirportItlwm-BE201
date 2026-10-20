@@ -2,6 +2,21 @@
 #pragma once
 // Included after the native scan wire builder and endian helpers.
 namespace be201 {
+struct ScanMccHint {
+ bool valid=false;uint16_t mcc=0;unsigned source=0;
+ void reset(){valid=false;mcc=0;source=0;}
+ bool load(View data){
+  reset();if(!data.data || data.size!=4)return false;
+  unsigned country=le16(data.data),a=country>>8,b=country&255,origin=data.data[2];
+  if(!((a>='A' && a<='Z' && b>='A' && b<='Z') || country==0x3030) || country==0x5a5a ||
+     !((origin<=7 && origin!=6) || origin==9 || origin==16))return false;
+  mcc=uint16_t(country);source=origin;valid=true;return true;
+ }
+ void command(uint8_t (&out)[28])const{
+  memset(out,0,sizeof out);unsigned country=valid?mcc:0x5a5a;
+  out[0]=uint8_t(country);out[1]=uint8_t(country>>8);out[2]=uint8_t(valid?source:16);
+ }
+};
 // Firmware106 advertises MCC response version9, using the packed v8 layout
 // consumed by pinned Linux mld/mcc.c. Never infer permission from NVM alone.
 struct ScanRegulatory {
