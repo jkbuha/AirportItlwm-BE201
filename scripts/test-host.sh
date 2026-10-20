@@ -39,3 +39,5 @@ python3 tests/test-airport-control-port.py
 python3 tests/test-fragmented-scan.py
 
 python3 tests/test-scan-ebs.py
+
+python3 tests/test-link-parameters.py

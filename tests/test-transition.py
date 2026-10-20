@@ -30,6 +30,7 @@ struct State{
  int desired=2,desiredArgument=-1,executingState=0,executingArgument=0,failure=0;
  Keys keys;KeyState keyState;Ic controller;Timer timer;Timer*transitionTimer=&timer;Gate commandGate;
  std::vector<int> transitions;unsigned scans=0,rxBAStart=0,rxBAStop=0;
+ void processLinkParameters(){}
  void processRxBA(){rxBAStart=rxBAStop=0;}
  Ic*ic(){return &controller;}Gate*gate(){return &commandGate;}
  void publish(){}void publishLog(){}

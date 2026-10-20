@@ -20,7 +20,7 @@ uint64_t uptime=100;void clock_get_uptime(uint64_t*p){*p=uptime;}void absoluteti
 struct IC{struct{_ifnet ac_if;}ic_ac;unsigned ic_flags=0;unsigned char ic_des_bssid[6]{};};
 void ieee80211_watchdog(_ifnet*){}
 struct BE201Log{template<class...T>static void append(const char*,T...) {}};
-struct State{be201_airport::ScanTraffic scanTraffic{};uint64_t rxDataBytes=0;unsigned txFrames=0;bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;void applyFirmwareReorder(bool enabled){firmwareReorder=enabled;reorderTrialDeadline=0;}struct {bool enabled=false;void stop(){enabled=false;}}survey;uint64_t surveyDeadline=0;bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
+struct State{void pollLinkParameters(uint64_t){};be201_airport::ScanTraffic scanTraffic{};uint64_t rxDataBytes=0;unsigned txFrames=0;bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;void applyFirmwareReorder(bool enabled){firmwareReorder=enabled;reorderTrialDeadline=0;}struct {bool enabled=false;void stop(){enabled=false;}}survey;uint64_t surveyDeadline=0;bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
  be201_airport::WidthTrialPeer widthPeer{};unsigned char nvm[488]{};void releaseWidthPeer(){widthPeer.active=false;}
  uint64_t htTrialDeadline=0;unsigned nvm40Channels=28;unsigned configured=0,published=0;struct{unsigned char peer[6]={2,0,0,0,0,1};unsigned channel=124;struct{bool enabled=false;}ht;}bss;
  void configureChannels(){++configured;}void publish(){++published;}void publishLog(){}

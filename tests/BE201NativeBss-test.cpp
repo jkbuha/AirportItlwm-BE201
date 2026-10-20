@@ -30,7 +30,7 @@ int main() {
         assert(station(s, bss, true) && s.assoc_id == aid && s.mfp == 1);
         assert(station(s, bss, true, true) && s.assoc_id == aid && !s.mfp);
         assert(!station(s, bss, false, true));
-        assert(link(l, bss, true, true) && l.modify_mask == 0x1a); checks += 8;
+        assert(link(l, bss, true, true) && l.modify_mask == 0x1e); checks += 8;
     }
     bss.aid = 2008; assert(!bss.valid()); bss.aid = 1;
     bss.basicRates = 0x1000; assert(!bss.valid()); bss.basicRates = 0x150;

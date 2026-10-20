@@ -3,6 +3,7 @@
 #include "BE201NativeCommands.hpp"
 #include "BE201Channels.hpp"
 #include "BE201HT.hpp"
+#include "BE201LinkParameters.hpp"
 
 namespace be201_airport {
 // A value copy from the selected net80211 node; never retain the node in a
@@ -12,6 +13,7 @@ struct Bss {
     unsigned channel, aid, beaconTU, dtimPeriod, legacyRates, basicRates;
     bool shortPreamble, shortSlot;
     Ht20Profile ht{};
+    LinkParameters parameters{};
     bool valid() const {
         unsigned a = 0, b = 0;
         for (unsigned i = 0; i < 6; ++i) { a |= local[i]; b |= peer[i]; }
@@ -62,17 +64,23 @@ inline bool link(be201_mac::iwl_link_config_cmd &command, const Bss &bss, bool a
     if (!bss.valid() || (associated && !bss.aid)) return false;
     put(&command.action, 2, 4); memcpy(command.local_link_addr, bss.local, 6);
     put(&command.active, active, 4);
-    put(&command.modify_mask, associated ? 0x1a : active ? 1 : 2, 4);
+    put(&command.modify_mask, associated ? 0x1e : active ? 1 : 2, 4);
     put(&command.cck_rates, bss.basicRates & 15, 4);
     put(&command.ofdm_rates, bss.basicRates >> 4, 4);
     put(&command.cck_short_preamble, bss.shortPreamble, 4);
     put(&command.short_slot, bss.shortSlot, 4);
-    put(&command.qos_flags, bss.ht.enabled ? 3 : 2, 4);
+    put(&command.qos_flags, bss.parameters.qosFlags(bss.ht.enabled), 4);
+    put(&command.protection_flags,bss.parameters.protection,4);
     put(&command.bi, bss.beaconTU, 4);
     put(&command.dtim_interval, bss.beaconTU * bss.dtimPeriod, 4);
     for (unsigned i = 0; i < 4; ++i) {
-        put(&command.ac[i].cw_min, 15, 2); put(&command.ac[i].cw_max, 1023, 2);
-        command.ac[i].aifsn = 2; command.ac[i].fifos_mask = uint8_t(1U << i);
+        const auto &a=bss.parameters.ac[i];
+        if(!a.valid())return false;
+        const unsigned fw=LinkParameters::firmwareAc(i);
+        put(&command.ac[fw].cw_min,(1U<<a.ecwmin)-1,2);
+        put(&command.ac[fw].cw_max,(1U<<a.ecwmax)-1,2);
+        command.ac[fw].aifsn=uint8_t(a.aifsn);command.ac[fw].fifos_mask=uint8_t(1U<<fw);
+        put(&command.ac[fw].edca_txop,a.txop*32,2);
     }
     return true;
 }

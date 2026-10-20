@@ -84,6 +84,11 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;
     bool htEnabled=true,width40Enabled=false;unsigned nvm40Channels=0;uint64_t htTrialDeadline=0;
     be201_airport::Bss bss{};
+    be201_airport::LinkParameters appliedLink{},attemptedLink{};
+    bool linkAppliedValid=false,linkAttemptValid=false,linkLegacyTrial=false,pendingLinkParameters=false;
+    uint64_t linkTrialDeadline=0;
+    unsigned linkUpdates=0,linkFailures=0,linkStaleCompletions=0;
+    int linkLastResult=0;
     explicit State(ItlBE201 *owner):hal(owner){ml_init(&rxBatch);}
     IOCommandGate *gate(){return hal->getMainCommandGate();}
     ieee80211com *ic(){return &hal->com;}
@@ -131,6 +136,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     }
     int boot(){
         clearRxBA();readyFlag=false;failure=0;closing=false;scanning=false;
+        linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;
+        linkLegacyTrial=false;linkTrialDeadline=0;linkLastResult=0;
         programmedPhy={};managementAdded=dataAdded=associated=authorized=contextDirty=false;
         keyState.reset();pendingKeyDelete=0;
         if(!worker.start())return EIO;
@@ -140,7 +147,21 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage87");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage88");
+        controller->setProperty("BE201LinkLegacyTrial",linkLegacyTrial);
+        controller->setProperty("BE201LinkParametersApplied",linkAppliedValid);
+        controller->setProperty("BE201LinkAppliedLegacy",linkAppliedValid && appliedLink.legacy);
+        controller->setProperty("BE201LinkSourceValid",linkAppliedValid && appliedLink.sourceValid);
+        controller->setProperty("BE201LinkQoSFlags",linkAppliedValid?appliedLink.qosFlags(bss.ht.enabled):0,32);
+        controller->setProperty("BE201LinkProtectionFlags",linkAppliedValid?appliedLink.protection:0,32);
+        controller->setProperty("BE201LinkParameterUpdates",linkUpdates,32);
+        controller->setProperty("BE201LinkParameterFailures",linkFailures,32);
+        controller->setProperty("BE201LinkStaleCompletions",linkStaleCompletions,32);
+        controller->setProperty("BE201LinkLastResult",unsigned(linkLastResult),32);
+        if(linkAppliedValid)for(unsigned i=0;i<4;++i){
+            const char *keys[]={"BE201LinkBEAifsn","BE201LinkBKAifsn","BE201LinkVIAifsn","BE201LinkVOAifsn"};
+            controller->setProperty(keys[i],appliedLink.ac[i].aifsn,32);
+        }
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
@@ -693,6 +714,45 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(!result)result=command(15,5,&tlc,sizeof(tlc));if(!result){authorized=true;failure=0;}
         BE201Log::append("BE201-AIRPORT authorize result=%d authorized=%u aid=%u\n",result,authorized,bss.aid);publishLog();return result;
     }
+    be201_airport::LinkParameters selectedLinkParameters(){
+        auto node=ic()->ic_bss;
+        return be201_airport::captureLinkParameters(ic(),node,node && bool(node->ni_flags&IEEE80211_NODE_QOS),
+            bool(ic()->ic_flags&IEEE80211_F_USEPROT),bss.ht.enabled,bss.ht.width,linkLegacyTrial);
+    }
+    void pollLinkParameters(uint64_t now){
+        if(linkTrialDeadline && now>=linkTrialDeadline){linkLegacyTrial=false;linkTrialDeadline=0;}
+        if(!readyFlag || closing || !associated || !authorized || ic()->ic_state!=IEEE80211_S_RUN ||
+           !ic()->ic_bss || transitioning || pendingTransition || scanning)return;
+        const auto next=selectedLinkParameters();
+        if(linkAppliedValid && next.same(appliedLink))return;
+        // A timed-out command has ambiguous ownership. Do not flood retries;
+        // retry only a changed profile or a new association.
+        if(linkAttemptValid && linkLastResult && next.same(attemptedLink))return;
+        pendingLinkParameters=true;transitionTimer->setTimeoutMS(0);
+    }
+    void processLinkParameters(){
+        if(!pendingLinkParameters)return;
+        pendingLinkParameters=false;
+        if(!readyFlag || closing || !associated || !authorized || ic()->ic_state!=IEEE80211_S_RUN ||
+           !ic()->ic_bss || pendingTransition || scanning)return;
+        auto snapshot=bss;snapshot.parameters=selectedLinkParameters();
+        if(linkAppliedValid && snapshot.parameters.same(appliedLink))return;
+        be201_mac::iwl_link_config_cmd cmd;
+        if(!be201_airport::link(cmd,snapshot,true,true))return;
+        be201_airport::put(&cmd.modify_mask,0xc,4); // QoS + protection only
+        const uint64_t generation=transitionGeneration;
+        const int result=command(9,3,&cmd,sizeof(cmd));
+        if(generation!=transitionGeneration || !readyFlag || closing || !associated || !ic()->ic_bss ||
+           memcmp(snapshot.peer,ic()->ic_bss->ni_bssid,6)){
+            ++linkStaleCompletions;return;
+        }
+        attemptedLink=snapshot.parameters;linkAttemptValid=true;linkLastResult=result;
+        if(!result){appliedLink=snapshot.parameters;linkAppliedValid=true;++linkUpdates;}
+        else{++linkFailures;linkAppliedValid=false;}
+        BE201Log::append("BE201-LINK parameters legacy=%u qos=%u protection=0x%x source_valid=%u result=%d\n",
+            snapshot.parameters.legacy,snapshot.parameters.qos,snapshot.parameters.protection,snapshot.parameters.sourceValid,result);
+        publish();publishLog();
+    }
     bool copyBss(bool negotiated=false){
         uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
         unsigned rateSource=0;bool valid=be201AirportBss(ic(),ic()->ic_bss,bss,&beaconRates,now,&rateSource);
@@ -727,6 +787,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             return result?result:startScan();
         }
         if(next==IEEE80211_S_AUTH){
+            linkAppliedValid=linkAttemptValid=false;pendingLinkParameters=false;
+            linkLegacyTrial=false;linkTrialDeadline=0;linkLastResult=0;
             if(width40Enabled && ic()->ic_bss && ic()->ic_bss->ni_chan &&
                (ieee80211_chan2ieee(ic(),ic()->ic_bss->ni_chan)<=14 ||
                 !widthPeer.matches(ic()->ic_bss->ni_bssid))){
@@ -758,18 +820,20 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         }
         if(next==IEEE80211_S_RUN){
             if(!copyBss(true)||!bss.aid)return EINVAL;
+            bss.parameters=selectedLinkParameters();
             int result=programmedPhy.apply(bss,false,[this](const be201_mac::iwl_phy_context_cmd &phy){return command(8,1,&phy,sizeof(phy));});
             if(result)return result;
             be201_mac::iwl_mac_config_cmd mac;be201_mac::iwl_sta_cfg_cmd station;be201_mac::iwl_link_config_cmd link;
             be201_airport::mac(mac,bss,true,false);be201_airport::station(station,bss,true);be201_airport::link(link,bss,true,true);
             result=command(8,3,&mac,sizeof(mac));if(!result)result=command(10,3,&station,sizeof(station));
             if(!result)result=command(9,3,&link,sizeof(link));if(result)return result;
+            appliedLink=attemptedLink=bss.parameters;linkAppliedValid=linkAttemptValid=true;linkLastResult=0;++linkUpdates;
             if(!dataAdded){result=addQueue(false);if(result)return result;}associated=true;
             be201_mac::iwl_session_prot_cmd session;be201::sessionProtection(session);session.duration_tu=2929; // exact association extension proven in native stage44
             result=command(5,3,&session,sizeof(session));if(result)return result;
             if(!(ic()->ic_flags&IEEE80211_F_RSNON)){result=authorize();if(result)return result;}
         }
-        if(next==IEEE80211_S_INIT){clearRxBA();associated=authorized=false;ieee80211_set_link_state(ic(),LINK_STATE_DOWN);}
+        if(next==IEEE80211_S_INIT){linkAppliedValid=linkAttemptValid=pendingLinkParameters=false;linkLegacyTrial=false;linkTrialDeadline=0;clearRxBA();associated=authorized=false;ieee80211_set_link_state(ic(),LINK_STATE_DOWN);}
         return stackNewState(ic(),next,argument);
     }
     static void runTransition(OSObject *owner,IOTimerEventSource*){
@@ -802,7 +866,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(!result && transition)result=self->transition(next,argument);
         if(!result && generation==self->transitionGeneration && self->ic()->ic_state==IEEE80211_S_RUN &&
            (self->rxBAStart || self->rxBAStop))self->processRxBA();
-        if(!result && !transition && background)result=self->startScan();
+        if(!result && generation==self->transitionGeneration)self->processLinkParameters();
+        if(!result && !transition && background && generation==self->transitionGeneration)result=self->startScan();
         if(background && transition && next!=IEEE80211_S_SCAN && next!=IEEE80211_S_AUTH)
             self->pendingBackground=true;
         self->transitioning=false;
@@ -1027,6 +1092,7 @@ void ItlBE201::watchdog(struct _ifnet *ifp){
         auto self=static_cast<ItlBE201*>(argument);if(!self->state->closing)ieee80211_watchdog(&self->com.ic_ac.ac_if);
         uint64_t trafficStamp,trafficNow;clock_get_uptime(&trafficStamp);absolutetime_to_nanoseconds(trafficStamp,&trafficNow);
         self->state->scanTraffic.sample(trafficNow,self->state->rxDataBytes,self->state->txFrames);
+        self->state->pollLinkParameters(trafficNow);
         if(self->state->reorderTrialDeadline){
             uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
             if(now>=self->state->reorderTrialDeadline)self->state->applyFirmwareReorder(false);
@@ -1143,6 +1209,21 @@ IOReturn ItlBE201::setReceiveAggregation(bool enabled){
         if(s->htEnabled || s->transitioning || s->rxBAStart || s->rxBAStop)return kIOReturnBusy;
         for(unsigned i=0;i<16;++i)if(s->rxBAIds[i])return kIOReturnBusy;
         s->rxBAEnabled=c->enabled;s->configureChannels();s->publish();return kIOReturnSuccess;
+    },&change);
+}
+IOReturn ItlBE201::setLinkLegacyTrial(bool enabled){
+    if(!state || !state->readyFlag || state->closing)return kIOReturnNotReady;
+    struct Change{State *s;bool enabled;} change{state,enabled};
+    return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
+        auto c=static_cast<Change*>(argument);auto s=c->s;
+        if(c->enabled && (!s->associated || !s->authorized || s->ic()->ic_state!=IEEE80211_S_RUN ||
+           s->transitioning || s->scanning || s->pendingTransition || s->pendingBackground ||
+           s->width40Enabled || s->linkLastResult))return kIOReturnBusy;
+        if(s->linkLegacyTrial==c->enabled)return kIOReturnSuccess;
+        uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
+        s->linkLegacyTrial=c->enabled;s->linkTrialDeadline=c->enabled?now+60000000000ULL:0;
+        // Coalesce with AP updates on the existing firmware transition worker.
+        s->pollLinkParameters(now);s->publish();return kIOReturnSuccess;
     },&change);
 }
 IOReturn ItlBE201::setFirmwareReorder(bool enabled){

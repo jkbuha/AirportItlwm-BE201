@@ -651,6 +651,11 @@ void AirportItlwm::free()
 IOReturn AirportItlwm::setProperties(OSObject *properties)
 {
     auto dictionary=OSDynamicCast(OSDictionary,properties);
+    if(dictionary && dictionary->getObject("BE201LinkLegacyTrial")){
+        auto flag=dictionary->getObject("BE201LinkLegacyTrial");auto native=OSDynamicCast(ItlBE201,fHalService);
+        if(!native || (flag!=kOSBooleanTrue && flag!=kOSBooleanFalse))return kIOReturnBadArgument;
+        return native->setLinkLegacyTrial(flag==kOSBooleanTrue);
+    }
     if(dictionary && dictionary->getObject("BE201FirmwareReorder")){
         auto flag=dictionary->getObject("BE201FirmwareReorder");auto native=OSDynamicCast(ItlBE201,fHalService);
         if(!native || (flag!=kOSBooleanTrue && flag!=kOSBooleanFalse))return kIOReturnBadArgument;

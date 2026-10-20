@@ -27,6 +27,7 @@ public:
     IOReturn setHTMode(bool);
     IOReturn setWidthMode(bool enabled);
     IOReturn setFirmwareReorder(bool enabled);
+    IOReturn setLinkLegacyTrial(bool enabled);
     IOReturn setScanSurvey(unsigned value);
     IOReturn confirmHTMode();
     unsigned getDataRateHalfMbps();

@@ -25,7 +25,7 @@ int main(){
  for(unsigned b=0;b<256;++b){unsigned m,rate;bool valid=ht20Rate(0x200|b,m,rate);assert(valid==(!(b&0xc8)&&((b&0x30)!=0x30)));++checks;}
  unsigned index,rate;assert(!ht20Rate(0xa07,index,rate));assert(!ht20Rate(0x300,index,rate));
  Bss b{};unsigned char local[]={2,1,2,3,4,5},peer[]={2,1,2,3,4,6};memcpy(b.local,local,6);memcpy(b.peer,peer,6);
- b.channel=108;b.beaconTU=100;b.dtimPeriod=1;b.legacyRates=0xff0;b.basicRates=0x150;b.aid=1;b.ht=p;
+ b.channel=108;b.beaconTU=100;b.dtimPeriod=1;b.legacyRates=0xff0;b.basicRates=0x150;b.aid=1;b.ht=p;b.parameters.qos=true;
  be201_mac::iwl_sta_cfg_cmd station;assert(be201_airport::station(station,b,true,true));assert(station.mimo==1);
  be201_mac::iwl_link_config_cmd link;assert(be201_airport::link(link,b,true,true)&&link.qos_flags==3);
  printf("PASS HT20 profile/TLC/rate checks: %u\n",checks);
