@@ -158,7 +158,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
         controller->setProperty("BE201MacPowerApplied",macPowerApplied && readyFlag && associated && authorized);
         controller->setProperty("BE201MacPowerKeepAliveSeconds",macKeepAlive,32);
-        controller->setProperty("BE201MacPowerFlags",0U,32);
+        controller->setProperty("BE201MacPowerFlags",static_cast<uint64_t>(0),32);
         controller->setProperty("BE201MacPowerUpdates",macPowerUpdates,32);
         controller->setProperty("BE201MacPowerFailures",macPowerFailures,32);
         controller->setProperty("BE201MacPowerStaleCompletions",macPowerStale,32);
