@@ -78,6 +78,13 @@ int main(){test_firmware_gap_timer();ieee80211com ic;ieee80211_node n;ieee80211_
  input(3,103);assert(replays==1&&lastPN==104&&n.ni_rx_ba[0].ba_gapwait==0);
  assert(!BE201RxBA::forward(n.ni_rx_ba[0].ba_winstart,1));
  assert(freed==6);
+ // Actual BA duplicate handling precedes replay validation. Duplicated
+ // buffered or already-delivered MPDUs must never reach the downstream check.
+ unsigned priorReplays=replays;
+ input(5,106);input(5,106);assert(lastPN==104);
+ input(4,105);assert(lastPN==106&&delivered[delivered.size()-2]==105);
+ input(5,106);assert(lastPN==106&&replays==priorReplays&&freed==10);
+
  for(unsigned start: {0U,1U,4090U})for(unsigned window: {1U,4U,16U,64U})for(unsigned jump: {window,2*window+1,500U}){
   for(unsigned fixed: {0U,1U}){
    ieee80211com test;ieee80211_node peer;ieee80211_ba_buf slots[64];auto &ba=peer.ni_rx_ba[0];ba.ba_buf=slots;

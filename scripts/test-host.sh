@@ -49,3 +49,5 @@ python3 tests/test-ht-ldpc.py
 python3 tests/test-mac-power.py
 
 python3 tests/test-scan-regulatory.py
+
+python3 tests/test-duplicate-hint.py

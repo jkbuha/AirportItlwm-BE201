@@ -76,7 +76,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned lastDataRate=0;
     bool macPowerApplied=false;unsigned macPowerUpdates=0,macPowerFailures=0,macPowerStale=0,macKeepAlive=0;int macPowerLastResult=0;
     unsigned rxBAPreAdvances=0;
-    unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAAMSDUDrops=0,rxBAMatched=0;
+    unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAFirmwareDuplicateHints=0,rxBAFirmwareHintPasses=0,rxBAFirmwareHintSamples=0,rxBAAMSDUDrops=0,rxBAMatched=0;
     unsigned rxDataRate=0,rxDataHT=0,rxDataOther=0,rxMCS[16]{};uint64_t rxDataBytes=0;
     be201_airport::HtRxCounts rxHTCounts{};unsigned tlcFlags=0;
     unsigned rxDropSamples=0,eapolPeerQueued=0,eapolPeerCompleted=0,eapolPeerFailed=0,eapolFallbackQueued=0;
@@ -157,7 +157,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage97");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage98");
         controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
         controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
@@ -246,6 +246,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201RXBADropped",rxBADropped,32);
         controller->setProperty("BE201RXBAOldSNDrops",rxBAOldDrops,32);
         controller->setProperty("BE201RXBADuplicateDrops",rxBADuplicateDrops,32);
+        controller->setProperty("BE201RXBAFirmwareDuplicateHints",rxBAFirmwareDuplicateHints,32);
+        controller->setProperty("BE201RXBAFirmwareHintPasses",rxBAFirmwareHintPasses,32);
         controller->setProperty("BE201RXBAUnexpectedAMSDUDrops",rxBAAMSDUDrops,32);
         controller->setProperty("BE201RXBAMatched",rxBAMatched,32);
         controller->setProperty("BE201RXDataBytes",rxDataBytes,64);
@@ -565,8 +567,15 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                     // A-MSDU-in-A-MPDU is not advertised. Keep replay handling in net80211.
                     ++self->rxBAMatched;
                     const bool old=bool(reorder&0x80000000U),duplicate=bool(be201::le32(value->record+12)&(1U<<22)),amsdu=bool(value->record[3]&0x40);
-                    drop=old || duplicate || amsdu;
-                    if(old)++self->rxBAOldDrops;if(duplicate)++self->rxBADuplicateDrops;if(amsdu)++self->rxBAAMSDUDrops;
+                    // Linux mld validates duplicates by 802.11 retry/sequence state,
+                    // rather than dropping solely on the firmware status hint.
+                    // net80211 already performs BA duplicate/window checks before
+                    // the per-TID retry/sequence check and CCMP replay validation.
+                    drop=old || amsdu;
+                    if(duplicate){++self->rxBAFirmwareDuplicateHints;if(!drop)++self->rxBAFirmwareHintPasses;}
+                    if(old)++self->rxBAOldDrops;if(amsdu)++self->rxBAAMSDUDrops;
+                    if(duplicate && self->rxBAFirmwareHintSamples++<8)
+                        BE201Log::append("BE201-RX-BA hint duplicate=1 retry=%u seq=%u nssn=%u admitted=%u\n",bool(view.header[1]&8),be201::le16(view.header+22)>>4,nssn,!drop);
                     if(drop){++self->rxBADropped;
                         if(self->rxDropSamples++<8)BE201Log::append("BE201-RX-BA drop old=%u duplicate=%u amsdu=%u tid=%u seq=%u nssn=%u baid=%u\n",old,duplicate,amsdu,tid,be201::le16(view.header+22)>>4,nssn,baid);
                     }
