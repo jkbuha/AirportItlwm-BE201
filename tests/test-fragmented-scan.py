@@ -27,7 +27,7 @@ struct State{
  IC context;IC*ic(){return &context;}
  bool associated=true,authorized=true,scanning=false,scanAssociated=false,scanFragmented=false;
  unsigned scanRequests=0,associatedScanRequests=0,fragmentedScanRequests=0,scanFailures=0,commands=0;
- int commandResult=0;uint8_t nvm[488]{};bool readyFlag=true,closing=false,regulatoryRefreshing=false;uint64_t transitionGeneration=1;void refreshRegulatory(){}be201::ScanRegulatory scanRegulatory;unsigned scanActiveChannels=0;be201_airport::ScanTraffic scanTraffic;
+ int commandResult=0;uint8_t nvm[488]{};bool readyFlag=true,closing=false,regulatoryRefreshing=false,regulatoryLarSupported=false;uint64_t transitionGeneration=1;void refreshRegulatory(){}be201::ScanRegulatory scanRegulatory;unsigned scanActiveChannels=0;be201_airport::ScanTraffic scanTraffic;
  struct{bool enabled=false,longDwell=false;unsigned channel=124;}survey;
  be201_scan::iwl_scan_req_umac_v18 captured{};
  void publish(){}void publishLog(){}

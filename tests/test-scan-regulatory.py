@@ -26,7 +26,7 @@ struct State:Base{
  be201::ScanRegulatory scanRegulatory;be201::ScanMccHint regulatoryHint;
  unsigned regulatoryEvents=0,published=0,regulatoryVersion=0,regulatoryIgnored=0,regulatoryRefreshes=0,regulatoryRefreshFailures=0,regulatoryStale=0;
  uint64_t regulatoryEpoch=1,regulatoryAttemptEpoch=0,transitionGeneration=1;
- bool associated=false,readyFlag=true,closing=false,regulatoryRefreshing=false;uint8_t nvm[488]{};
+ bool regulatoryLarSupported=false,associated=false,readyFlag=true,closing=false,regulatoryRefreshing=false;uint8_t nvm[488]{};
  struct Commands{
   std::function<void()>hook;std::vector<uint8_t>response;uint8_t last[28]{};unsigned calls=0;int result=0;
   int exchangeReply(unsigned op,unsigned group,void*request,unsigned bytes,BE201CommandMailbox::Response &out){
@@ -43,6 +43,7 @@ void receive(bool booted,const uint8_t *packet,Base &callbacks,unsigned length=8
 }
 int main(int argc,char**argv){
  assert(argc==2);std::ifstream f(argv[1],std::ios::binary);std::vector<uint8_t>image{std::istreambuf_iterator<char>(f),{}};
+ assert(be201::firmwareLarSupported({image.data(),image.size()}));
  unsigned command=0,notification=0;
  assert(be201::firmwareCommandVersion({image.data(),image.size()},0xc8,1,command)&&command==1);
  assert(be201::firmwareCommandVersion({image.data(),image.size()},0xc8,1,notification,true)&&notification==9);
@@ -88,4 +89,4 @@ with tempfile.TemporaryDirectory()as d:
  subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-I'+str(r),'-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test'),str(p/'fw.bin')],env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'),check=True)
 assert engine.index('callbacks.regulatory(static_cast')<engine.index('callbacks.ready(mac,')
-assert 'self->regulatoryHint.reset();self->regulatoryVersion=0;++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;' in s
+assert 'self->regulatoryHint.reset();self->regulatoryVersion=0;self->regulatoryLarSupported=false;++self->regulatoryEpoch;self->scanActiveChannels=0;self->readyFlag=false;' in s

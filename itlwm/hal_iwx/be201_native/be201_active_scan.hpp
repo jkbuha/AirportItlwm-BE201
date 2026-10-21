@@ -2,6 +2,25 @@
 #pragma once
 // Included after the native scan wire builder and endian helpers.
 namespace be201 {
+// Linux gates Location Aware Regulatory on both NVM and firmware capability1.
+// Validate the whole TLV stream; truncated capabilities must not relax policy.
+inline bool firmwareLarSupported(View image){
+ if(!image.data || image.size<88)return false;bool supported=false;
+ for(size_t pos=88;pos<image.size;){
+  if(image.size-pos<8)return false;
+  unsigned tag=le32(image.data+pos),bytes=le32(image.data+pos+4);pos+=8;
+  size_t padded=(size_t(bytes)+3)&~size_t(3);if(padded>image.size-pos)return false;
+  if(tag==30){if(bytes!=8)return false;
+   if(le32(image.data+pos)==0)supported|=bool(le32(image.data+pos+4)&2U);
+  }
+  pos+=padded;
+ }
+ return supported;
+}
+inline bool nvmLarEnabled(View nvm,bool supported){
+ return supported && nvm.data && nvm.size==488 && !(le32(nvm.data)&1U) && le32(nvm.data+20)==1;
+}
+
 struct ScanMccHint {
  bool valid=false;uint16_t mcc=0;unsigned source=0;
  void reset(){valid=false;mcc=0;source=0;}
@@ -32,17 +51,21 @@ struct ScanRegulatory {
   for(unsigned i=0;i<n;++i)profiles[i]=uint16_t(le32(reply.data+24+4*i));
   count=n;status=result;source=origin;mcc=country;valid=true;return true;
  }
- bool permits(View nvm,unsigned channel)const{
+ bool permits(View nvm,unsigned channel,bool larSupported=false)const{
   if(!valid || !nvm.data || nvm.size!=488 || count!=le32(nvm.data+24))return false;
   unsigned index=be201_airport::legacyNvmIndex(channel);
   if(index>=be201_airport::LegacyNvmCount || index>=count)return false;
   unsigned hardware=be201_airport::nvmLegacyProfile(nvm.data,nvm.size,channel),current=profiles[index];
   const unsigned required=1U|8U; // VALID and ACTIVE; RADAR stays passive.
-  return (hardware&required)==required && (current&required)==required && !((hardware|current)&16U);
+  // LAR's current firmware profile supersedes the static ACTIVE bit.
+  // Keep existing hardware channel validity and RADAR exclusions. Never
+  // grant active probing without current firmware VALID+ACTIVE permission.
+  return (hardware&1U) && (current&required)==required && !((hardware|current)&16U) &&
+         (nvmLarEnabled(nvm,larSupported) || (hardware&8U));
  }
- unsigned activeCount(View nvm)const{
+ unsigned activeCount(View nvm,bool larSupported=false,bool highOnly=false)const{
   unsigned result=0;for(unsigned i=0;i<be201_airport::LegacyNvmCount;++i)
-   if(permits(nvm,be201_airport::LegacyNvmChannels[i]))++result;return result;
+   if((!highOnly || be201_airport::LegacyNvmChannels[i]>14) && permits(nvm,be201_airport::LegacyNvmChannels[i],larSupported))++result;return result;
  }
 };
 // A complete wildcard probe: 24-byte management header + empty SSID,
@@ -56,7 +79,7 @@ inline void wildcardProbe(be201_scan::iwl_scan_probe_req &probe,const uint8_t ma
  probe.band_data[1].offset=26+sizeof low;probe.band_data[1].len=sizeof high;memcpy(probe.buf+26+sizeof low,high,sizeof high);
 }
 inline unsigned enableActiveScan(be201_scan::iwl_scan_req_umac_v18 &request,View nvm,
-                                const uint8_t mac[6],const ScanRegulatory &reg,bool connected){
+                                const uint8_t mac[6],const ScanRegulatory &reg,bool connected,bool larSupported=false){
  if(!connected || !reg.valid || !mac || (mac[0]&1))return 0;
  auto &p=request.scan_params;unsigned count=0;
  // Do not turn diagnostic surveys or initial scans into active scans.
@@ -65,7 +88,7 @@ inline unsigned enableActiveScan(be201_scan::iwl_scan_req_umac_v18 &request,View
  unsigned any=0;for(unsigned i=0;i<6;++i)any|=mac[i];if(!any)return 0;
  for(unsigned i=0;i<p.channel_params.count && i<SCAN_MAX_NUM_CHANS_V4;++i){
   auto &channel=p.channel_params.channel_config[i];
-  if(reg.permits(nvm,channel.channel_num)){channel.flags|=1U;++count;}
+  if(reg.permits(nvm,channel.channel_num,larSupported)){channel.flags|=1U;++count;}
  }
  if(count){
   p.general_params.flags&=~(1U<<11); // Per-channel SSID bit0 selects wildcard probing.
