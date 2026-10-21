@@ -1,6 +1,18 @@
 # Validation and remaining work
 
-Public baseline: stage77, imported from development commit
+## Stage99 development branch
+
+Opt-in VHT/80 MHz completed 664 MiB of verified traffic on the XPS 9350 with
+Ventura 13.7.8. Direct downloads had a median of 256.11 Mbit/s (32.01 MB/s),
+with no disconnect, authentication, TX, CCMP or BA-window-loss increments.
+See [stage99 validation and limits](stage99-vht80.md#hardware-validation--21-october-2026)
+for the measurements, actual negotiated/RX width, source and artifact identities.
+The public profile keeps VHT disabled by default; stage98 remains the immediate
+rollback target. Longer normal-use and roaming/reliability testing remain open.
+
+## Historical public import
+
+The original public baseline was stage77, imported from development commit
 `5c95e51`. The import changes documentation and build packaging, not driver logic.
 
 A bounded runtime HT20 + QoS + RX-aggregation comparison completed fourteen

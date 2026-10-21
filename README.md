@@ -1,9 +1,9 @@
 # AirportItlwm BE201
 
 Experimental Intel BE201 Wi-Fi support for macOS Ventura, integrated into
-AirportItlwm. This repository contains the working **stage77** source baseline.
-It is a clean public import of the development tree, not an upstream release
-from OpenIntelWireless.
+AirportItlwm. This development branch contains **stage99**, including opt-in
+VHT/80 MHz support. It builds on the original stage77 public import and is not
+an upstream release from OpenIntelWireless.
 
 ## Tested configuration
 
@@ -13,10 +13,13 @@ from OpenIntelWireless.
 - Native Wi-Fi menu, 2.4/5 GHz discovery, WPA2-Personal/CCMP, saved-network
   reconnection and switching between access points.
 - HT20 receive aggregation, normal-ACK TID0 QoS transmit, 32-entry TX window.
+- Stage99: opt-in 5 GHz VHT20/40/80, up to two streams and MCS0–7.
 
-An earlier driver baseline held a connection overnight. Stage77 testing includes
-repeated downloads and an HT/QoS/RX-aggregation trial; see [validation](docs/VALIDATION.md).
-Performance and roaming still need work. This is not yet Linux-equivalent support.
+Stage99 completed 664 MiB of verified traffic with a direct-download median of
+256.11 Mbit/s (32.01 MB/s) and no disconnect or crypto-error increments; see
+[validation](docs/VALIDATION.md). An earlier baseline held a connection overnight;
+stage99 still needs a longer soak and roaming tests. This is not yet
+Linux-equivalent support.
 
 ## Build
 
@@ -24,7 +27,7 @@ Requires macOS, Xcode command-line tools with `xcodebuild`, Python 3 and Git.
 The tested toolchain is Xcode 26.6; the target is x86_64 Ventura.
 
 ```sh
-git clone https://github.com/jkbuha/AirportItlwm-BE201.git
+git clone --branch fix/stage99-vht80 https://github.com/jkbuha/AirportItlwm-BE201.git
 cd AirportItlwm-BE201
 ./scripts/fetch-deps.sh
 ./scripts/test-host.sh
@@ -34,6 +37,12 @@ cd AirportItlwm-BE201
 Output: `build/Release/Ventura/AirportItlwm.kext`.
 MacKernelSDK is pinned in `scripts/fetch-deps.sh`. No firmware extraction,
 private laboratory source or machine credentials are required.
+
+Stage99 keeps VHT disabled by default. To opt in, set `BE201VHT80Enabled` to
+`true` in the BE201 personality of `AirportItlwm-Monterey-Info.plist` before
+building. Read the [VHT scope, fallback and validation](docs/stage99-vht80.md)
+before replacing a working kext. Hardware and current regulatory permission
+checks still apply; enabling the property does not guarantee 80 MHz operation.
 
 The default profile initializes firmware during normal driver startup and reads
 the permanent MAC from the device. Leave `BE201BootstrapMAC` at its zero
@@ -61,7 +70,8 @@ uses the separate [BE201Bluetooth](https://github.com/jkbuha/BE201Bluetooth) pro
 
 - Only the listed BE201/Lunar Lake configuration and Ventura target have been
   validated. Other upstream build targets do not imply BE201 support there.
-- HT20 only: no VHT/HE/EHT, wider channels, or TX aggregation. 6 GHz is unvalidated.
+- VHT is opt-in and limited to 5 GHz, at most 80 MHz/two streams/MCS0–7.
+  No HE/EHT, 160/80+80 MHz, TX aggregation or validated 6 GHz support.
 - WPA3, mandatory PMF, enterprise authentication, AWDL/AirDrop and sleep/wake
   are unvalidated. Do not infer support from upstream AirportItlwm features.
 - The menu's security classification and roaming behavior are still experimental.
