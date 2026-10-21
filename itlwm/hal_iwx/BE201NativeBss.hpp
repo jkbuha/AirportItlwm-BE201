@@ -3,6 +3,7 @@
 #include "BE201NativeCommands.hpp"
 #include "BE201Channels.hpp"
 #include "BE201HT.hpp"
+#include "BE201VHT.hpp"
 #include "BE201LinkParameters.hpp"
 
 namespace be201_airport {
@@ -13,11 +14,14 @@ struct Bss {
     unsigned channel, aid, beaconTU, dtimPeriod, legacyRates, basicRates;
     bool shortPreamble, shortSlot;
     Ht20Profile ht{};
+    VhtProfile vht{};
+    unsigned width()const{return vht.enabled?vht.width:ht.width;}
+    unsigned control()const{return vht.enabled?vht.control:ht.control;}
     LinkParameters parameters{};
     bool valid() const {
         unsigned a = 0, b = 0;
         for (unsigned i = 0; i < 6; ++i) { a |= local[i]; b |= peer[i]; }
-        return ht.valid() && (!ht.width || channel>14) && a && b && !(local[0] & 1) && !(peer[0] & 1) &&
+        return ht.valid() && vht.valid() && (!vht.enabled || (ht.enabled && channel>14)) && (!ht.width || channel>14) && a && b && !(local[0] & 1) && !(peer[0] & 1) &&
             memcmp(local, peer, 6) && legacyChannel(channel) &&
             beaconTU && beaconTU <= 65535 && dtimPeriod <= 255 &&
             legacyRates && !(legacyRates & ~4095U) &&
@@ -29,8 +33,8 @@ inline bool phy(be201_mac::iwl_phy_context_cmd &command, const Bss &bss, bool mo
     memset(&command, 0, sizeof(command)); if (!bss.valid()) return false;
     put(&command.action, modify ? 2 : 1, 4);
     put(&command.ci.channel, bss.channel, 4); command.ci.band = bss.channel<14 ? 1 : 0; // legacy 20MHz, native PHY band enum
-    command.ci.width=uint8_t(bss.ht.width);command.ci.ctrl_pos=uint8_t(bss.ht.control);
-    command.secondary_ctrl_chnl_loc=uint8_t(bss.ht.control^4);return true;
+    command.ci.width=uint8_t(bss.width());command.ci.ctrl_pos=uint8_t(bss.control());
+    command.secondary_ctrl_chnl_loc=uint8_t(bss.control()^4);return true;
 }
 // Record only firmware-acknowledged PHY settings. Authentication starts at
 // 20 MHz; association may negotiate a wider context before data is enabled.
@@ -39,11 +43,11 @@ struct ProgrammedPhy {
     unsigned width=0,control=0;
     template<class Send> int apply(const Bss &bss,bool force,Send send){
         if(!bss.valid())return 22;
-        if(!force && added && width==bss.ht.width && control==bss.ht.control)return 0;
+        if(!force && added && width==bss.width() && control==bss.control())return 0;
         be201_mac::iwl_phy_context_cmd cmd;
         if(!phy(cmd,bss,added))return 22;
         int result=send(cmd);
-        if(!result){added=true;width=bss.ht.width;control=bss.ht.control;}
+        if(!result){added=true;width=bss.width();control=bss.control();}
         return result;
     }
 };
@@ -93,9 +97,9 @@ inline bool station(be201_mac::iwl_sta_cfg_cmd &command, const Bss &bss, bool as
     // Linux mld sets firmware MFP until AUTHORIZED, even without negotiated PMF.
     put(&command.mfp, authorized ? 0 : 1, 4);
     if(bss.ht.enabled){
-        put(&command.mimo,bss.ht.mcs[1]?1:0,4);
+        put(&command.mimo,(bss.vht.enabled?bss.vht.mcs[1]:bss.ht.mcs[1])?1:0,4);
         put(&command.mimo_protection,bss.ht.mimoProtection?1:0,4);
-        put(&command.tx_ampdu_max_size,bss.ht.ampduFactor,4);
+        put(&command.tx_ampdu_max_size,bss.vht.enabled?bss.vht.ampduFactor:bss.ht.ampduFactor,4);
         put(&command.tx_ampdu_spacing,bss.ht.ampduDensity,4);
     }
     // PMF/HE/EHT and block-ack sessions remain unnegotiated.

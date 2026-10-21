@@ -1,4 +1,5 @@
 #include "../BE201HT.hpp"
+#include "../BE201VHT.hpp"
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 #pragma once
 #include "native_abi.hpp"

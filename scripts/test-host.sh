@@ -51,3 +51,5 @@ python3 tests/test-mac-power.py
 python3 tests/test-scan-regulatory.py
 
 python3 tests/test-duplicate-hint.py
+
+python3 tests/test-vht-negotiation.py

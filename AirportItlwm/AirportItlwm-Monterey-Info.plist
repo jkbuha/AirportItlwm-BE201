@@ -51,6 +51,8 @@
 			<string>IOPCIDevice</string>
 			<key>IOPCISecondaryMatch</key>
 			<string>0x40e08086</string>
+			<key>BE201VHT80Enabled</key>
+			<false/>
 			<key>BE201DeferFirmware</key>
 			<false/>
 			<key>BE201BootstrapMAC</key>
@@ -81,6 +83,6 @@
 	<key>OSBundleRequired</key>
 	<string>Network-Root</string>
 	<key>BE201IntegrationVersion</key>
-	<string>native-airport-stage98</string>
+	<string>native-airport-stage99</string>
 </dict>
 </plist>

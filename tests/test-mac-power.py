@@ -22,6 +22,7 @@ fixture=r'''
 #include <functional>
 struct BE201Log{template<class...A>static void append(const char*,A...) {}};
 struct State{
+ uint8_t vhtRejectedPeer[6]{};
  bool associated=true,authorized=false,macPowerApplied=false;
  unsigned macPowerUpdates=0,macPowerFailures=0,macPowerStale=0,macKeepAlive=0,tlcFlags=0,chains=3;
  int failure=0,macPowerLastResult=0;uint64_t transitionGeneration=1;
@@ -49,6 +50,9 @@ int main(int argc,char**argv){
  for(unsigned fail:{8U,10U,0xa9U,15U}){State s;s.failedOpcode=fail;s.status=EIO;assert(s.authorize()==EIO&&!s.authorized);assert(s.calls.back().opcode==fail);if(fail==0xa9)assert(s.macPowerFailures==1&&!s.macPowerApplied&&!s.macKeepAlive);}
  for(int scenario=0;scenario<3;++scenario){State s;s.hook=[&]{if(scenario==0)++s.transitionGeneration;else if(scenario==1)s.associated=false;else s.bss.peer[5]^=1;};assert(s.authorize()==ECANCELED&&!s.authorized&&!s.macPowerApplied&&s.macPowerUpdates==0&&s.macPowerStale==1);assert(s.calls.back().opcode==0xa9);}
  {State s;s.bss.beaconTU=0;assert(s.configureMacPower()==EINVAL&&s.calls.empty());s.bss.beaconTU=100;s.associated=false;assert(s.configureMacPower()==EINVAL&&s.calls.empty());}
+ {State s;uint8_t mcs[]={255,255};s.bss.ht=be201_airport::ht20Profile(mcs,2,12|32,23);
+ assert(be201_airport::vhtProfile(s.bss.vht,65520,2,16|32,2,108,106,0));s.failedOpcode=15;s.status=EIO;
+ assert(s.authorize()==EIO&&!s.authorized&&!memcmp(s.vhtRejectedPeer,s.bss.peer,6));}
  assert(argc==2);std::ifstream f(argv[1],std::ios::binary);std::vector<uint8_t>image{std::istreambuf_iterator<char>(f),{}};unsigned version=0;
  assert(be201::firmwareCommandVersion({image.data(),image.size()},0xa9,1,version)&&version==3);
  puts("PASS actual CAM v3 bytes/keepalive bounds, embedded API3, authorization ordering, failed command gate and stale-AP completions");

@@ -39,8 +39,8 @@ struct ScanMccHint {
 // Firmware106 advertises MCC response version9, using the packed v8 layout
 // consumed by pinned Linux mld/mcc.c. Never infer permission from NVM alone.
 struct ScanRegulatory {
- bool valid=false;unsigned count=0,status=0,source=0;uint16_t mcc=0,profiles[115]{};
- void reset(){valid=false;count=status=source=0;mcc=0;memset(profiles,0,sizeof profiles);}
+ bool valid=false;unsigned count=0,status=0,source=0,cap=0;uint16_t mcc=0,profiles[115]{};
+ void reset(){valid=false;count=status=source=cap=0;mcc=0;memset(profiles,0,sizeof profiles);}
  bool load(View reply,unsigned version){
   reset();if(version!=9 || !reply.data || reply.size<24)return false;
   unsigned n=le32(reply.data+20),result=le32(reply.data);uint16_t country=le16(reply.data+4);
@@ -49,7 +49,7 @@ struct ScanRegulatory {
   if((n!=110 && n!=115) || reply.size!=24+size_t(n)*4 || result>1 || !alpha || country==0x5a5a ||
      !((origin<=7 && origin!=6) || origin==9 || origin==16))return false;
   for(unsigned i=0;i<n;++i)profiles[i]=uint16_t(le32(reply.data+24+4*i));
-  count=n;status=result;source=origin;mcc=country;valid=true;return true;
+  count=n;status=result;source=origin;cap=le32(reply.data+8);mcc=country;valid=true;return true;
  }
  bool permits(View nvm,unsigned channel,bool larSupported=false)const{
   if(!valid || !nvm.data || nvm.size!=488 || count!=le32(nvm.data+24))return false;
@@ -62,6 +62,16 @@ struct ScanRegulatory {
   // grant active probing without current firmware VALID+ACTIVE permission.
   return (hardware&1U) && (current&required)==required && !((hardware|current)&16U) &&
          (nvmLarEnabled(nvm,larSupported) || (hardware&8U));
+ }
+ // MCC response9 uses REG_CAPA_V5_80MHZ_ALLOWED, bit4. Each constituent
+ // channel must independently permit20/40/80MHz; ACTIVE is a scan permission,
+ // not a restriction on a client joining an AP on a DFS/passive channel.
+ bool permits80(View nvm,unsigned channel)const{
+  if(!valid || !(cap&16U) || !be201_airport::nvm80(nvm.data,nvm.size,channel) || count!=le32(nvm.data+24))return false;
+  unsigned center=be201_airport::center80(channel),required=1U|(1U<<8)|(1U<<9)|(1U<<10);
+  for(unsigned ch=center-6;ch<=center+6;ch+=4){unsigned index=be201_airport::legacyNvmIndex(ch);
+   if(index>=count || (profiles[index]&required)!=required)return false;}
+  return true;
  }
  unsigned activeCount(View nvm,bool larSupported=false,bool highOnly=false)const{
   unsigned result=0;for(unsigned i=0;i<be201_airport::LegacyNvmCount;++i)

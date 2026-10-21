@@ -73,7 +73,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned localDeauths=0,localDisassocs=0,lastLocalDisconnectReason=0;
     unsigned foreignLinkFrames=0;
 
-    unsigned lastDataRate=0;
+    unsigned lastDataRate=0,lastTxNSS=1;
     bool macPowerApplied=false;unsigned macPowerUpdates=0,macPowerFailures=0,macPowerStale=0,macKeepAlive=0;int macPowerLastResult=0;
     unsigned rxBAPreAdvances=0;
     unsigned rxBAOldDrops=0,rxBADuplicateDrops=0,rxBAFirmwareDuplicateHints=0,rxBAFirmwareHintPasses=0,rxBAFirmwareHintSamples=0,rxBAAMSDUDrops=0,rxBAMatched=0;
@@ -88,6 +88,8 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     unsigned chains=0,rxChains=0;
     be201_airport::WidthTrialPeer widthPeer{};
     bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;
+    bool vhtRequested=false,vhtPeerEligible=false;uint8_t vhtRejectedPeer[6]{};
+    unsigned rxVHT=0,rxVHTWidth[3]{},rxVHTMCS[8]{},rxVHTNSS[2]{},rxVHTGI[2]{};
     bool htEnabled=true,width40Enabled=false;unsigned nvm40Channels=0;uint64_t htTrialDeadline=0;
     be201_airport::Bss bss{};
     be201_airport::LinkParameters appliedLink{},attemptedLink{};
@@ -121,6 +123,13 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             if(offset){++nvm40Channels;if(htEnabled && width40Enabled)
                 channel.ic_flags|=offset==1?IEEE80211_CHAN_HT40U:IEEE80211_CHAN_HT40D;}
 
+            if(htEnabled && vhtRequested && band5 && be201_airport::nvmVht(nvm,sizeof nvm)){
+                channel.ic_flags|=IEEE80211_CHAN_VHT20;
+                if(vhtPeerEligible && scanRegulatory.permits80({nvm,sizeof nvm},ch)){
+                    channel.ic_flags|=IEEE80211_CHAN_VHT80;
+                    if(offset)channel.ic_flags|=offset==1?(IEEE80211_CHAN_HT40U|IEEE80211_CHAN_VHT40U):(IEEE80211_CHAN_HT40D|IEEE80211_CHAN_VHT40D);
+                }
+            }
             if(!(profile&8))channel.ic_flags|=IEEE80211_CHAN_PASSIVE;
             if(profile&16)channel.ic_flags|=IEEE80211_CHAN_DFS;
             if(band5)++high;else ++low;
@@ -128,12 +137,25 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         // Linux's FM RF configuration (BE201) supports LDPC in HT. The shared
         // net80211 parser intersects the AP's LDPC bit with this local flag.
         ic()->ic_htcaps=IEEE80211_HTCAP_LDPC|IEEE80211_HTCAP_SGI20|(IEEE80211_HTCAP_SMPS_DIS<<IEEE80211_HTCAP_SMPS_SHIFT);
-        if(htEnabled && width40Enabled && nvm40Channels)ic()->ic_htcaps|=IEEE80211_HTCAP_CBW20_40|IEEE80211_HTCAP_SGI40;
+        if(htEnabled && (width40Enabled || vhtPeerEligible) && nvm40Channels)ic()->ic_htcaps|=IEEE80211_HTCAP_CBW20_40|IEEE80211_HTCAP_SGI40;
         memset(ic()->ic_sup_mcs,0,sizeof(ic()->ic_sup_mcs));
         if(rxChains)ic()->ic_sup_mcs[0]=255;if(rxChains==3)ic()->ic_sup_mcs[1]=255;
         ic()->ic_max_rxrate=(htEnabled && width40Enabled && nvm40Channels)?(rxChains==3?300:150):(rxChains==3?144:72);
         ic()->ic_ampdu_params=rxBAEnabled?(IEEE80211_AMPDU_PARAM_SS_4|3):0;
         if(htEnabled)ic()->ic_flags|=IEEE80211_F_HTON|IEEE80211_F_QOS;else ic()->ic_flags&=~(IEEE80211_F_HTON|IEEE80211_F_QOS);
+        ic()->ic_flags&=~IEEE80211_F_VHTON;
+        ic()->ic_vhtcaps=0;ic()->ic_vht_rx_mcs_map=ic()->ic_vht_tx_mcs_map=htole16(0xffff);
+        ic()->ic_vht_rx_highest=ic()->ic_vht_tx_highest=0;
+        memset(ic()->ic_vht_sup_mcs,0,sizeof(ic()->ic_vht_sup_mcs));
+        if(htEnabled && vhtRequested && be201_airport::nvmVht(nvm,sizeof nvm)){
+            // Conservative native capabilities. MPDU3895/A-MPDU64KiB, no
+            // STBC/beamforming/160MHz/extended NSS/HE/EHT capabilities.
+            ic()->ic_vhtcaps=IEEE80211_VHTCAP_RXLDPC|IEEE80211_VHTCAP_SHORT_GI_80|(3U<<23);
+            ic()->ic_vht_rx_mcs_map=htole16(be201_airport::vhtMcsMap(rxChains==3?2:1));
+            ic()->ic_vht_tx_mcs_map=htole16(be201_airport::vhtMcsMap(chains==3?2:1));
+            ic()->ic_vht_sup_mcs[0]=255;if(rxChains==3)ic()->ic_vht_sup_mcs[1]=255;
+            if(vhtPeerEligible)ic()->ic_flags|=IEEE80211_F_VHTON;
+        }
         ic()->ic_modecaps=0;
         ieee80211_channel_init(&ic()->ic_ac.ac_if);
         hal->getController()->setProperty("BE201ChannelCount2GHz",low,32);
@@ -157,9 +179,18 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         return readyFlag?0:EIO;
     }
     void publish(){
-        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage98");
+        auto controller=hal->getController();controller->setProperty("BE201IntegrationVersion","native-airport-stage99");
+        controller->setProperty("BE201VHT80Requested",vhtRequested);
+        controller->setProperty("BE201VHTPeerEligible",vhtPeerEligible);
+        controller->setProperty("BE201VHTNegotiated",associated && bss.vht.enabled);
+        controller->setProperty("BE201RegulatoryCapabilities",scanRegulatory.cap,32);
+        controller->setProperty("BE201RXVHTFrames",rxVHT,32);
+        for(unsigned i=0;i<3;++i){char name[40];snprintf(name,sizeof name,"BE201RXVHT%uFrames",20U<<i);controller->setProperty(name,rxVHTWidth[i],32);}
+        for(unsigned i=0;i<8;++i){char name[40];snprintf(name,sizeof name,"BE201RXVHTMCS%u",i);controller->setProperty(name,rxVHTMCS[i],32);}
+        controller->setProperty("BE201RXVHT1SSFrames",rxVHTNSS[0],32);controller->setProperty("BE201RXVHT2SSFrames",rxVHTNSS[1],32);
+        controller->setProperty("BE201RXVHTLGIFrames",rxVHTGI[0],32);controller->setProperty("BE201RXVHTSGIFrames",rxVHTGI[1],32);
         controller->setProperty("BE201LDPCAdvertised",htEnabled && bool(ic()->ic_htcaps&IEEE80211_HTCAP_LDPC));
-        controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && bss.ht.ldpc);
+        controller->setProperty("BE201LDPCNegotiated",associated && bss.ht.enabled && (bss.vht.enabled?bss.vht.ldpc:bss.ht.ldpc));
         controller->setProperty("BE201TLCFlags",tlcFlags,32);
         controller->setProperty("BE201ScanActiveChannels",scanActiveChannels,32);
         controller->setProperty("BE201RegulatoryValid",scanRegulatory.valid);
@@ -292,9 +323,9 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201EapolControlPort",ic()->ic_send_eapol!=nullptr);
         controller->setProperty("BE201WidthTrialPeerPinned",widthPeer.active);
         controller->setProperty("BE201NVMHT40Channels",nvm40Channels,32);
-        controller->setProperty("BE201NegotiatedWidthMHz",associated && bss.ht.enabled?(bss.ht.width?40:20):20,32);
+        controller->setProperty("BE201NegotiatedWidthMHz",associated && bss.ht.enabled?(20U<<bss.width()):20,32);
         controller->setProperty("BE201PHYControlPosition",programmedPhy.control,32);
-        controller->setProperty("BE201PHYWidthMHz",programmedPhy.added?(programmedPhy.width?40:20):0,32);
+        controller->setProperty("BE201PHYWidthMHz",programmedPhy.added?(20U<<programmedPhy.width):0,32);
         controller->setProperty("BE201PeerHTCaps",ic()->ic_bss?ic()->ic_bss->ni_htcaps:0,32);
         controller->setProperty("BE201PeerHTOperation",ic()->ic_bss?ic()->ic_bss->ni_htop0:0,32);
 
@@ -554,7 +585,10 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 self->rxDataBytes+=be201::le16(value->record);
                 self->rxDataRate=be201::le32(value->record+36); // pinned RX descriptor v3 rate_n_flags
                 unsigned mcs=0,halfMbps=0;
-                if(be201_airport::htRate(self->rxDataRate,mcs,halfMbps) && mcs<16){++self->rxDataHT;++self->rxMCS[mcs];self->rxHTCounts.observe(self->rxDataRate);}
+                be201_airport::VhtRate vht;
+                if(be201_airport::vhtRate(self->rxDataRate,vht)){
+                    ++self->rxVHT;++self->rxVHTWidth[vht.width];++self->rxVHTMCS[vht.mcs];++self->rxVHTNSS[vht.nss-1];++self->rxVHTGI[vht.sgi?1:0];
+                }else if(be201_airport::htRate(self->rxDataRate,mcs,halfMbps) && mcs<16){++self->rxDataHT;++self->rxMCS[mcs];self->rxHTCounts.observe(self->rxDataRate);}
                 else ++self->rxDataOther;
             }
             unsigned baid=127,nssn=0,tid=16;bool drop=false;
@@ -695,11 +729,16 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             if(!done->management && ((done->status&255)==1 || (done->status&255)==2)) {
                 unsigned htMcs=0,htRate=0;
                 if(self->bss.ht.enabled && be201_airport::htRate(done->rate,htMcs,htRate) && self->ic()->ic_bss){
-                    self->ic()->ic_bss->ni_txmcs=int(htMcs);self->lastDataRate=htRate;
+                    self->ic()->ic_bss->ni_txmcs=int(htMcs);self->lastDataRate=htRate;self->lastTxNSS=htMcs/8+1;
+                }
+                be201_airport::VhtRate vht;
+                if(self->bss.vht.enabled && be201_airport::vhtRate(done->rate,vht) && self->ic()->ic_bss){
+                    self->ic()->ic_bss->ni_txmcs=int(vht.mcs);self->ic()->ic_bss->ni_vht_ss=int(vht.nss);
+                    self->lastDataRate=vht.halfMbps;self->lastTxNSS=vht.nss;
                 }
                 unsigned rate=be201LegacyRateHalfMbps(done->rate);
                 if(rate && self->ic()->ic_bss){
-                    self->lastDataRate=rate;auto node=self->ic()->ic_bss;
+                    self->lastDataRate=rate;self->lastTxNSS=1;auto node=self->ic()->ic_bss;
                     for(unsigned i=0;i<node->ni_rates.rs_nrates;++i)
                         if((node->ni_rates.rs_rates[i]&IEEE80211_RATE_VAL)==rate){node->ni_txrate=i;break;}
                 }
@@ -796,10 +835,11 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     int authorize(){
         be201_mac::iwl_mac_config_cmd mac;be201_mac::iwl_sta_cfg_cmd station;be201::TlcConfigV6 tlc;
         if(!be201_airport::mac(mac,bss,true,true)||!be201_airport::station(station,bss,true,true)||
-            !be201::tlcConfig(tlc,uint16_t(bss.legacyRates),chains,&bss.ht))return EINVAL;
+            !be201::tlcConfig(tlc,uint16_t(bss.legacyRates),chains,&bss.ht,&bss.vht))return EINVAL;
         int result=command(8,3,&mac,sizeof(mac));if(!result)result=command(10,3,&station,sizeof(station));
         if(!result)result=configureMacPower();
         if(!result)result=command(15,5,&tlc,sizeof(tlc));if(!result){tlcFlags=tlc.flags;authorized=true;failure=0;}
+        if(result && result!=ECANCELED && bss.vht.enabled)memcpy(vhtRejectedPeer,bss.peer,6);
         BE201Log::append("BE201-AIRPORT authorize result=%d authorized=%u aid=%u\n",result,authorized,bss.aid);publishLog();return result;
     }
     int configureMacPower(){
@@ -861,13 +901,21 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         if(valid && htEnabled && ic()->ic_bss && (ic()->ic_bss->ni_flags&IEEE80211_NODE_HT)){
             auto node=ic()->ic_bss;
             bss.ht=be201_airport::ht20Profile(node->ni_rxmcs,chains==3?2:1,node->ni_htcaps,node->ni_ampdu_param);
-            if(negotiated && width40Enabled && node->ni_chw==IEEE80211_CHAN_WIDTH_40)bss.ht=be201_airport::widen40(bss.ht,node->ni_htcaps,node->ni_htop0,
+            if(negotiated && (width40Enabled || vhtPeerEligible) && (node->ni_chw==IEEE80211_CHAN_WIDTH_40 || node->ni_chw==IEEE80211_CHAN_WIDTH_80))bss.ht=be201_airport::widen40(bss.ht,node->ni_htcaps,node->ni_htop0,
                 be201_airport::nvm40Offset(nvm,sizeof(nvm),bss.channel));
             valid=bss.ht.enabled && bss.ht.valid();
+            if(negotiated && (node->ni_flags&IEEE80211_NODE_VHT)){
+                unsigned width=node->ni_chw==IEEE80211_CHAN_WIDTH_20?0:node->ni_chw==IEEE80211_CHAN_WIDTH_40?1:node->ni_chw==IEEE80211_CHAN_WIDTH_80?2:3;
+                valid=valid && vhtPeerEligible && scanRegulatory.permits80({nvm,sizeof nvm},bss.channel) &&
+                    (width==0 || bss.ht.width==1) && be201_airport::vhtProfile(bss.vht,le16toh(node->ni_vht_mcsinfo.rx_mcs_map),
+                        bss.ht.mcs[1]?2:1,node->ni_vhtcaps,width,bss.channel,node->ni_vht_chan1,bss.ht.control);
+                if(!valid){memcpy(vhtRejectedPeer,bss.peer,6);BE201Log::append("BE201-VHT reject negotiated width=%u channel=%u; next association uses HT\n",width,bss.channel);}
+            }
         }
         BE201Log::append("BE201-AIRPORT HT enabled=%u negotiated=%u mcs=%x/%x sgi=%u smps_protect=%u width=%u control=%u ldpc=%u\n",htEnabled,bss.ht.enabled,bss.ht.mcs[0],bss.ht.mcs[1],bss.ht.sgi,bss.ht.mimoProtection,bss.ht.width?40:20,bss.ht.control,bss.ht.ldpc);
         valid=valid && (be201_airport::nvmLegacyProfile(nvm,sizeof(nvm),bss.channel)&1);
         BE201Log::append("BE201-AIRPORT BSS valid=%u channel=%u rates=0x%x basic=0x%x advertised=%u rate_source=%u beacon_TU=%u mode=%u peer=%02x:%02x:%02x:%02x:%02x:%02x\n",valid,bss.channel,bss.legacyRates,bss.basicRates,bool(rateSource),rateSource,bss.beaconTU,unsigned(ic()->ic_curmode),bss.peer[0],bss.peer[1],bss.peer[2],bss.peer[3],bss.peer[4],bss.peer[5]);
+        BE201Log::append("BE201-VHT eligible=%u negotiated=%u width=%u control=%u mcs=%x/%x\n",vhtPeerEligible,bss.vht.enabled,20U<<bss.width(),bss.control(),bss.vht.mcs[0],bss.vht.mcs[1]);
         if(!valid)publishLog();return valid;
     }
     int transition(ieee80211_state next,int argument){
@@ -896,7 +944,6 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 !widthPeer.matches(ic()->ic_bss->ni_bssid))){
                 width40Enabled=false;htTrialDeadline=0;releaseWidthPeer();configureChannels();
             }
-            if(!copyBss())return EINVAL;
             if(contextDirty){
                 commands.stopAccepting();if(worker.stop()!=kIOReturnSuccess || closing)return ECANCELED;
                 IOInterruptState saved=IOSimpleLockLockDisableInterrupt(txLock);management.stop();data.stop();IOSimpleLockUnlockEnableInterrupt(txLock,saved);
@@ -904,6 +951,23 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 saved=IOSimpleLockLockDisableInterrupt(txLock);management.start();data.start();IOSimpleLockUnlockEnableInterrupt(txLock,saved);
                 ic()->ic_ac.ac_if.if_flags|=IFF_UP|IFF_RUNNING;
             }
+            if(vhtRequested && htEnabled){
+                const uint64_t generation=transitionGeneration;refreshRegulatory();
+                if(generation!=transitionGeneration || closing || !readyFlag)return ECANCELED;
+            }
+            vhtPeerEligible=false;
+            auto node=ic()->ic_bss;
+            if(vhtRequested && htEnabled && !width40Enabled && node && node->ni_chan &&
+               memcmp(vhtRejectedPeer,node->ni_bssid,6) && (node->ni_flags&IEEE80211_NODE_VHTCAP) &&
+               (le16toh(node->ni_vht_mcsinfo.rx_mcs_map)&3)!=3 && (le16toh(node->ni_vht_mcsinfo.tx_mcs_map)&3)!=3){
+                unsigned ch=ieee80211_chan2ieee(ic(),node->ni_chan);
+                // Only USE_HT or an80MHz operation with our supported center.
+                // Reject original160/80+80 encodings before advertising VHT.
+                vhtPeerEligible=scanRegulatory.permits80({nvm,sizeof nvm},ch) &&
+                    (node->ni_vht_chanwidth==0 || (node->ni_vht_chanwidth==1 && node->ni_vht_chan1==be201_airport::center80(ch)));
+            }
+            configureChannels();
+            if(!copyBss())return EINVAL;
             contextDirty=true;
             BE201Log::append("BE201-AIRPORT AUTH channel=%u rates=0x%x basic=0x%x chains=%u\n",bss.channel,bss.legacyRates,bss.basicRates,chains);
             be201_mac::iwl_link_config_cmd link;be201_mac::iwl_sta_cfg_cmd station;
@@ -924,7 +988,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
             if(!copyBss(true)||!bss.aid)return EINVAL;
             bss.parameters=selectedLinkParameters();
             int result=programmedPhy.apply(bss,false,[this](const be201_mac::iwl_phy_context_cmd &phy){return command(8,1,&phy,sizeof(phy));});
-            if(result)return result;
+            if(result){if(bss.vht.enabled)memcpy(vhtRejectedPeer,bss.peer,6);return result;}
             be201_mac::iwl_mac_config_cmd mac;be201_mac::iwl_sta_cfg_cmd station;be201_mac::iwl_link_config_cmd link;
             be201_airport::mac(mac,bss,true,false);be201_airport::station(station,bss,true);be201_airport::link(link,bss,true,true);
             result=command(8,3,&mac,sizeof(mac));if(!result)result=command(10,3,&station,sizeof(station));
@@ -1095,6 +1159,7 @@ bool ItlBE201::attach(IOPCIDevice *device){
         !state->worker.bind(this,getMainCommandGate(),State::run))return false;
     state->workerBound=true;
     state->deferred=getController()->getProperty("BE201DeferFirmware")==kOSBooleanTrue;
+    state->vhtRequested=getController()->getProperty("BE201VHT80Enabled")==kOSBooleanTrue;
     if(state->deferred){
         auto bootstrap=OSDynamicCast(OSData,getController()->getProperty("BE201BootstrapMAC"));
         if(!bootstrap || bootstrap->getLength()!=6)return false;
@@ -1259,7 +1324,7 @@ IOReturn ItlBE201::confirmHTMode(){
     },this);
 }
 unsigned ItlBE201::getDataRateHalfMbps(){return state?state->lastDataRate:0;}
-int ItlBE201::getTxNSS(){return state && state->bss.ht.enabled && com.ic_bss ? com.ic_bss->ni_txmcs/8+1 : 1;}
+int ItlBE201::getTxNSS(){return state?int(state->lastTxNSS):1;}
 IOReturn ItlBE201::setScanSurvey(unsigned value){
     if(!state || !state->readyFlag || state->closing)return kIOReturnNotReady;
     struct Request{ItlBE201*self;unsigned value;} request{this,value};
@@ -1284,6 +1349,13 @@ IOReturn ItlBE201::setWidthMode(bool enabled){
     return getMainCommandGate()->runAction([](OSObject*,void *argument,void*,void*,void*)->IOReturn{
         auto c=static_cast<Change*>(argument);auto self=c->self;auto s=self->state;
         if(s->transitioning || s->scanning || s->pendingTransition)return kIOReturnBusy;
+        // The existing width20 recovery command also cancels VHT for this boot.
+        // No new control permission is needed to restore the known HT20 mode.
+        if(!c->enabled && s->vhtRequested){
+            s->vhtRequested=s->vhtPeerEligible=false;s->width40Enabled=false;s->htTrialDeadline=0;s->releaseWidthPeer();
+            s->configureChannels();s->publish();return newState(&self->com,IEEE80211_S_SCAN,-1)?kIOReturnError:kIOReturnSuccess;
+        }
+        if(c->enabled && s->vhtRequested)return kIOReturnUnsupported;
         if(s->width40Enabled==c->enabled){
             // AUTH may already have cancelled HT40 after selecting 2.4 GHz.
             // An explicit width20 restore must still cancel the old deadline.

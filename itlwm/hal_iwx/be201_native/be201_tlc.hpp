@@ -7,7 +7,7 @@ struct __attribute__((packed)) TlcConfigV6 {
  uint16_t flags,legacyRates;uint32_t htRates[2][3];uint16_t maxMpdu,maxTxOp;
 };
 static_assert(sizeof(TlcConfigV6)==44,"Linux TLC_MNG_CONFIG API v6");
-inline bool tlcConfig(TlcConfigV6 &out,uint16_t rates,unsigned chains,const be201_airport::Ht20Profile *ht=nullptr){
+inline bool tlcConfig(TlcConfigV6 &out,uint16_t rates,unsigned chains,const be201_airport::Ht20Profile *ht=nullptr,const be201_airport::VhtProfile *vht=nullptr){
  memset(&out,0,sizeof(out));if(!rates||(rates&~4095U)||!chains||(chains&~3U))return false;
  out.staMask=2;out.phyId=0;out.chains=uint8_t(chains);out.legacyRates=rates;
  out.maxMpdu=2304;
@@ -16,7 +16,14 @@ inline bool tlcConfig(TlcConfigV6 &out,uint16_t rates,unsigned chains,const be20
   out.width=uint8_t(ht->width);out.mode=1;out.htRates[0][0]=ht->mcs[0];out.htRates[1][0]=ht->mcs[1];out.sgi=uint8_t((ht->sgi?(1U<<ht->width):0)|(ht->sgi20?1U:0));
   if(ht->ldpc)out.flags|=2; // IWL_TLC_MNG_CFG_FLAGS_LDPC_MSK
  }}
- return true; // HT20/40 only; no TX aggregation, zero TXOP limit
+ if(vht){if(!vht->valid())return false;if(vht->enabled){
+  if(!ht || !ht->enabled || (vht->mcs[1] && chains!=3))return false;
+  out.mode=2;out.width=uint8_t(vht->width);out.htRates[0][0]=vht->mcs[0];out.htRates[1][0]=vht->mcs[1];
+  // Preserve negotiated HT SGI on20/40MHz, add separately negotiated VHT SGI80.
+  out.sgi=uint8_t((ht->sgi20 || (!ht->width && ht->sgi)?1U:0)|(ht->width && ht->sgi?2U:0)|(vht->sgi80?4U:0));
+  out.flags=vht->ldpc?2:0;
+ }}
+ return true; // No TX aggregation; zero TXOP limit; max MPDU remains2304.
 }
 inline bool firmwareCommandVersion(View image,unsigned command,unsigned group,unsigned &version,bool notification=false){
  if(image.size<88)return false;for(size_t pos=88;pos<image.size;){if(image.size-pos<8)return false;

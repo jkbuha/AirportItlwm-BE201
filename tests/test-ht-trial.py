@@ -20,7 +20,7 @@ uint64_t uptime=100;void clock_get_uptime(uint64_t*p){*p=uptime;}void absoluteti
 struct IC{struct{_ifnet ac_if;}ic_ac;unsigned ic_flags=0;unsigned char ic_des_bssid[6]{};};
 void ieee80211_watchdog(_ifnet*){}
 struct BE201Log{template<class...T>static void append(const char*,T...) {}};
-struct State{void pollLinkParameters(uint64_t){};be201_airport::ScanTraffic scanTraffic{};uint64_t rxDataBytes=0;unsigned txFrames=0;bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;void applyFirmwareReorder(bool enabled){firmwareReorder=enabled;reorderTrialDeadline=0;}struct {bool enabled=false;void stop(){enabled=false;}}survey;uint64_t surveyDeadline=0;bool readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
+struct State{void pollLinkParameters(uint64_t){};be201_airport::ScanTraffic scanTraffic{};uint64_t rxDataBytes=0;unsigned txFrames=0;bool firmwareReorder=false;uint64_t reorderTrialDeadline=0;void applyFirmwareReorder(bool enabled){firmwareReorder=enabled;reorderTrialDeadline=0;}struct {bool enabled=false;void stop(){enabled=false;}}survey;uint64_t surveyDeadline=0;bool vhtRequested=false,vhtPeerEligible=false,readyFlag=true,closing=false,transitioning=false,scanning=false,pendingTransition=false,htEnabled=false,width40Enabled=false,authorized=false,associated=true;
  be201_airport::WidthTrialPeer widthPeer{};unsigned char nvm[488]{};void releaseWidthPeer(){widthPeer.active=false;}
  uint64_t htTrialDeadline=0;unsigned nvm40Channels=28;unsigned configured=0,published=0;struct{unsigned char peer[6]={2,0,0,0,0,1};unsigned channel=124;struct{bool enabled=false;}ht;}bss;
  void configureChannels(){++configured;}void publish(){++published;}void publishLog(){}
@@ -58,7 +58,10 @@ assert(state.htTrialDeadline&&state.width40Enabled&&state.htEnabled);
 state.scanning=false;ItlBE201::watchdog(&h.com.ic_ac.ac_if);
 assert(!state.htTrialDeadline&&!state.width40Enabled&&state.htEnabled);
 assert(h.setHTMode(false)==0&&!state.htEnabled);
-puts("PASS width restoration after automatic narrowing, unsupported-band rejection, busy watchdog retry; HT trial/switch/watchdog: busy rejection, HT40 fallback to HT20, initial HT fallback to legacy despite authorization, explicit confirmation and no redundant restart");}
+state.htEnabled=true;state.vhtRequested=state.vhtPeerEligible=true;
+assert(h.setWidthMode(true)==kIOReturnUnsupported);
+assert(h.setWidthMode(false)==0&&!state.vhtRequested&&!state.vhtPeerEligible&&!state.width40Enabled&&state.htEnabled);
+puts("PASS VHT width20 recovery, width restoration after automatic narrowing, unsupported-band rejection, busy watchdog retry; HT trial/switch/watchdog: busy rejection, HT40 fallback to HT20, initial HT fallback to legacy despite authorization, explicit confirmation and no redundant restart");}
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'trial.cpp';p.write_text(pre+methods+watchdog+main);exe=Path(d)/'trial'
