@@ -1,0 +1,15 @@
+# Stage95: mixed active/passive connected scans
+
+Stage94 completed two408MiB tests without disconnects; scan-time TCP pauses remained0.38–0.45seconds. Adaptive dwell alone does not establish a fix, particularly because the firmware ABI describes it as applying to active channels and our scans forced every channel passive.
+
+This change consumes the current MCC response already obtained during native startup. The actual firmware106 TLV48 advertises MCC command1 and response9. Pinned Linux mld/mcc.c consumes that response with the24-byte v8 layout plus one32-bit profile per channel. The parser requires the exact supported version and length,110/115 channel count, applied status0/1, valid firmware country or world00, and initialized recognized source. ZZ, invalid statuses/lengths/versions and mismatched NVM counts cannot authorize active probes. No country is invented or written to firmware.
+
+Only ordinary authorized fragmented connected scans use the new path. A channel gets wildcard SSID bit0 only when both its NVM and current firmware profiles say VALID and ACTIVE, and neither says RADAR. Other channels remain passive; all channels retain their existing order/coverage. If no channel qualifies, the whole request stays byte-for-byte passive. The probe contains a24-byte management header, empty SSID and separate2.4/5GHz supported-rate segments, including extended rates for2.4GHz. No6GHz or invented HT/VHT/HE capabilities are added. Firmware remains responsible for enforcing its current channel limits.
+
+An MCC-change notification in either legacy group0 or long group1 clears cached permission. Boot/stop reset it too. Malformed/unavailable regulatory data never prevents baseline boot or association: subsequent scans fall back to passive. Initial discovery scans and explicit diagnostic surveys retain their previous payloads. No additional firmware commands, country overrides, radio power-saving changes, CPU/panel/Bluetooth changes or PHY-width changes are introduced.
+
+Telemetry: BE201RegulatoryValid/Country/ChannelCount/ActiveChannels/Events, BE201ScanActiveChannels; scan logs show the actual active-channel count and flags. Hardware testing must verify the firmware response actually enables channels; a passive fallback is not an active-scan success. Batch the same idle-start normal scan plus408MiB transfer and repeat in one boot if useful. Check SSID coverage and no disconnections, compare real scan duration and TCP pauses. Both benchmark endpoints use Wi-Fi, limiting attribution of absolute throughput differences.
+
+Host coverage exercises actual wire bytes, bounds, per-band IE parsing, firmware/NVM permission intersection, DFS and NO_IR exclusions, initial/survey fallback, notification invalidation, actual scan entry and actual firmware command/response version lookup. These are predeployment checks, not proof of hardware performance.
+
+Primary implementation references: Linux drivers/net/wireless/intel/iwlwifi/mld/{scan.c,mcc.c}, fw/api/{scan.h,nvm-reg.h}, iwl-nvm-parse.h, using the local pinned7.2.9 copies. Public source: https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi .

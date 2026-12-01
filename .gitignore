@@ -1,0 +1,12 @@
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+project.xcworkspace/
+FwBinary.cpp
+*.pyc
+__pycache__/
+MacKernelSDK/
+startup/be201-airport-start
+startup/backup-*/
+*.tar.gz
