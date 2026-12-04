@@ -450,6 +450,10 @@ struct ieee80211com {
     uint8_t ic_wcl_scan_ssid[32];
     bool ic_wcl_scan_restricted;
     uint8_t ic_wcl_scan_channels[32];
+    /* 2026-12-01: 20 MHz control channel of a WCL join; the next scan probes only this channel.
+     * One-shot: ieee80211_end_scan() clears it, so a miss falls back to a full scan. 0 = none. */
+    uint8_t ic_wcl_join_channel;
+    bool ic_wcl_join_channel_used;   /* the scan in progress was built from ic_wcl_join_channel */
     uint32_t ic_wcl_scan_away_time_ms;
     uint64_t ic_wcl_tx_packets[4];
     uint64_t ic_wcl_rx_packets[4];

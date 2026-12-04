@@ -422,6 +422,20 @@ inline bool probeChannel(bool active, bool passiveOnly, bool dfs) {
     return active && !passiveOnly && !dfs;
 }
 
+// Broadcom-style chanspec from WCL join candidates: channel in bits 0-7, bandwidth in 0x3800
+// (0x1000 = 20 MHz), band in 0xc000 (0x0000 = 2.4 GHz, 0xc000 = 5 GHz). Only a 20 MHz spec carries the
+// control channel in its low byte; wider specs carry the centre channel, so they get no join-channel hint.
+inline uint8_t joinScanChannel(uint16_t spec) {
+    const unsigned channel = spec & 0xff, width = spec & 0x3800, band = spec & 0xc000;
+    if (width != 0x1000)
+        return 0;
+    if (band == 0x0000 && channel >= 1 && channel <= 14)
+        return uint8_t(channel);
+    if (band == 0xc000 && channel >= 32 && channel <= 177)
+        return uint8_t(channel);
+    return 0;
+}
+
 struct ScanRequest {
     uint32_t identifier;
     uint32_t type;
@@ -451,6 +465,25 @@ inline bool decodeScan(const void *buffer, size_t length, ScanRequest &out) {
     out.ssidLength = ssidLength;
     out.channelCount = count;
     memcpy(out.ssid, p + 0x20, ssidLength);
+    // 2026-12-03 (from ForbiddenItlwm 0.7.0-beta.2): with capabilities[9] bit 1, SCAN_SSID_LIST (Instant Hotspot)
+    // arrives in the trailing apple80211_ssid_data array: +0x1318 count, +0x131c entries (10 x 0x38: +0 version,
+    // +4 length, +8 SSID). Take the first valid name when the single SSID field is empty.
+    if (out.ssidLength == 0 && length >= 0x1344) {
+        uint32_t listCount = read32(p + 0x1318);
+        if (listCount > 10)
+            listCount = 10;
+        for (uint32_t i = 0; i < listCount; ++i) {
+            size_t off = 0x131c + size_t(i) * 0x38;
+            if (off + 0x28 > length)
+                break;
+            uint32_t listVer = read32(p + off), listLen = read32(p + off + 4);
+            if (listVer == 1 && listLen > 0 && listLen <= 32) {
+                out.ssidLength = listLen;
+                memcpy(out.ssid, p + off + 8, listLen);
+                break;
+            }
+        }
+    }
     memcpy(out.bssid, p + 0x14, 6);
     // Native entries are apple80211_channel: version, channel, flags (12 bytes).
     for (uint32_t i = 0; i < count; ++i) {

@@ -22,6 +22,10 @@ public:
     virtual void clearScanningFlags() = 0;
     
     virtual IOReturn setMulticastList(IOEthernetAddress *addr, int count) = 0;
+
+    // 2026-12-01: abort a running scan so a WCL join can start its channel-hinted scan at once.
+    // Returns 0 when an abort was issued; the HAL's normal scan completion then follows.
+    virtual int restartScanForJoin() { return -1; }
 };
 
 #endif /* ItlDriverController_h */

@@ -10,6 +10,7 @@
 #include "AirportItlwmSkywalkInterface.hpp"
 #include <sys/CTimeout.hpp>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSNumber.h>
 #include <crypto/sha1.h>
 #include <net80211/ieee80211_node.h>
 #include <net80211/ieee80211_ioctl.h>
@@ -1040,6 +1041,10 @@ getSCAN_RESULT(struct apple80211_scan_result *sr)
 IOReturn AirportItlwmSkywalkInterface::getHW_ADDR(apple80211_hw_mac_address *data)
 {
     if (!data) return kIOReturnBadArgument;
+#if __IO80211_TARGET != __MAC_15_2
+    // WCLConfigManager::loadHwMacAddr (FW-load notification) is the only caller.
+    countMacCall("BE201GetHwAddrCalls");
+#endif
     AirportWCL::HardwareAddress value;
     if (!AirportWCL::copyHardwareAddress(wclPermanentMAC, value)) return kIOReturnNotReady;
     memcpy(data, &value, sizeof(value));
@@ -1052,9 +1057,59 @@ IOReturn AirportItlwmSkywalkInterface::setMacAddress(ether_addr &address)
     return instance->setHardwareAddress(&address, IEEE80211_ADDR_LEN);
 }
 #else
+void AirportItlwmSkywalkInterface::countMacCall(const char *key)
+{
+    if (!instance)
+        return;
+    auto existing = OSDynamicCast(OSNumber, instance->getProperty(key));
+    instance->setProperty(key, (existing ? existing->unsigned32BitValue() : 0) + 1, 32);
+}
+
+#if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_26_0
+IOReturn AirportItlwmSkywalkInterface::setHardwareAddress(ether_addr *address)
+{
+    static uint32_t calls = 0;
+    ++calls;
+    instance->setProperty("BE201SetHwAddrCalls", calls, 32);
+    uint8_t requested[6] = {};
+    if (address)
+        memcpy(requested, address, 6);
+    instance->setProperty("BE201SetHwAddrRequested", requested, 6);
+    uint8_t bits = 0;
+    for (unsigned i = 0; i < 6; ++i) bits |= requested[i];
+    ether_addr permanent;
+    bool substituted = false;
+    if (!address || !bits || (requested[0] & 1)) {
+        memcpy(&permanent, wclPermanentMAC, 6);
+        address = &permanent;
+        substituted = true;
+    }
+    IOReturn status = IO80211SkywalkInterface::setHardwareAddress(address);
+    instance->setProperty("BE201SetHwAddrSubstituted", substituted);
+    instance->setProperty("BE201SetHwAddrStatus", static_cast<uint32_t>(status), 32);
+    if (status != kIOReturnSuccess) {
+        instance->setProperty("BE201SetHwAddrFailRequested", requested, 6);
+        instance->setProperty("BE201SetHwAddrFailStatus", static_cast<uint32_t>(status), 32);
+    }
+    return status;
+}
+#endif
+
 IOReturn AirportItlwmSkywalkInterface::setMacAddress(mloAddrArray &addresses)
 {
-    return instance->setHardwareAddress(&addresses, IEEE80211_ADDR_LEN);
+    IOReturn status = instance->setHardwareAddress(&addresses, IEEE80211_ADDR_LEN);
+    // 2026-12-01 diagnostics: Private-Address-Off joins fail with BadArgument here. Record what WCL passes
+    // (mloAddrArray is opaque) and what the driver returned.
+    static uint32_t calls = 0;
+    ++calls;
+    instance->setProperty("BE201MacRequestCount", calls, 32);
+    instance->setProperty("BE201MacRequestRaw", &addresses, 24);
+    instance->setProperty("BE201MacRequestStatus", static_cast<uint32_t>(status), 32);
+    if (status != kIOReturnSuccess) {
+        instance->setProperty("BE201MacRequestFailRaw", &addresses, 24);
+        instance->setProperty("BE201MacRequestFailStatus", static_cast<uint32_t>(status), 32);
+    }
+    return status;
 }
 #endif
 

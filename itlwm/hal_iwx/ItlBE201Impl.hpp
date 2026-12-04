@@ -34,7 +34,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     uint8_t validationWorkspace[2368]{};
     uint8_t nvm[488]{};
     be201::ScanRegulatory scanRegulatory;be201::ScanMccHint regulatoryHint;
-    unsigned scanActiveChannels=0,regulatoryEvents=0,regulatoryVersion=0,regulatoryIgnored=0;
+    unsigned scanActiveChannels=0,regulatoryEvents=0,regulatoryVersion=0,regulatoryIgnored=0,regulatoryWorldUpgrades=0;
     unsigned regulatoryRefreshes=0,regulatoryRefreshFailures=0,regulatoryStale=0;
     uint64_t regulatoryEpoch=1,regulatoryAttemptEpoch=0;bool regulatoryRefreshing=false,regulatoryLarSupported=false;
     Queues queues{};
@@ -72,6 +72,10 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
     ieee80211_node *rxBANodes[16]{};uint64_t rxBAGenerations[16]{};
     unsigned rxBARequests=0,rxBAAccepted=0,rxBAErrors=0,rxBAReleases=0,rxBADropped=0;
     unsigned scanRequests=0,associatedScanRequests=0,scanCompletions=0,scanFailures=0;
+    unsigned joinChannelScans=0; // 2026-12-01: single-channel WCL join scans
+    unsigned directedScans=0,directedScanChannels=0,directedCacheBypass=0; // 2026-12-03: named-SSID WCL scans (Instant Hotspot)
+    unsigned wclReadyEvents=0; // 2026-12-04: DRIVER_READY reported to WCL after enable
+    unsigned joinScanAborts=0,joinScanAbortFailures=0;int joinScanAbortLast=0;
     unsigned apDisconnects=0,lastAPDisconnectReason=0,foreignScanFrames=0;
     bool scanAssociated=false;
     uint64_t lastScanCompletedNs=0;
@@ -222,6 +226,7 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201RegulatoryActiveChannels",scanRegulatory.activeCount({nvm,sizeof nvm},regulatoryLarSupported),32);
         controller->setProperty("BE201RegulatoryEvents",regulatoryEvents,32);
         controller->setProperty("BE201RegulatoryIgnoredWifiHints",regulatoryIgnored,32);
+        controller->setProperty("BE201RegulatoryWorldUpgrades",regulatoryWorldUpgrades,32);
         controller->setProperty("BE201RegulatoryRefreshes",regulatoryRefreshes,32);
         controller->setProperty("BE201RegulatoryRefreshFailures",regulatoryRefreshFailures,32);
         controller->setProperty("BE201RegulatoryStaleReplies",regulatoryStale,32);
@@ -257,6 +262,11 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         controller->setProperty("BE201Ready",readyFlag);controller->setProperty("BE201FirmwareDeferred",deferred && !manualStartAllowed);controller->setProperty("BE201Associated",associated);
         controller->setProperty("BE201Authorized",authorized);controller->setProperty("BE201Scanning",scanning);
         controller->setProperty("BE201ScanRequests",scanRequests,32);
+        controller->setProperty("BE201JoinChannelScans",joinChannelScans,32);
+        controller->setProperty("BE201DirectedScans",directedScans,32);controller->setProperty("BE201DirectedScanChannels",directedScanChannels,32);controller->setProperty("BE201DirectedCacheBypass",directedCacheBypass,32);controller->setProperty("BE201WCLReadyEvents",wclReadyEvents,32);
+        controller->setProperty("BE201JoinScanAborts",joinScanAborts,32);
+        controller->setProperty("BE201JoinScanAbortFailures",joinScanAbortFailures,32);
+        controller->setProperty("BE201JoinScanAbortLast",uint32_t(joinScanAbortLast),32);
         controller->setProperty("BE201AssociatedScanRequests",associatedScanRequests,32);
         controller->setProperty("BE201ScanCompletions",scanCompletions,32);
         controller->setProperty("BE201ScanFailures",scanFailures,32);
@@ -454,7 +464,13 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
                 be201::ScanMccHint hint;hint.load({v->data,v->bytes});
                 BE201Log::append("BE201-REG hint valid=%u mcc=0x%x source=%u associated=%u\n",hint.valid,hint.mcc,hint.source,self->associated);
                 // Match Linux: repeated Wi-Fi hints cannot replace an associated domain.
-                if(hint.valid && hint.source==5 && self->associated){++self->regulatoryIgnored;self->publish();self->publishLog();return kIOReturnSuccess;}
+                // 2026-12-03 exception: while the domain is still the world profile "00" (5 GHz passive-only, so no
+                // directed probes for a hidden hotspot on ch36), take a Wi-Fi hint for a real country even when associated:
+                // it only widens permissions. Linux reaches the same state via cfg80211 country IE; this port has no such path.
+                const bool world=!self->scanRegulatory.valid || self->scanRegulatory.mcc==0x3030;
+                const bool upgrade=hint.valid && hint.mcc!=0x3030 && hint.mcc!=0x5a5a && world;
+                if(hint.valid && hint.source==5 && self->associated && !upgrade){++self->regulatoryIgnored;self->publish();self->publishLog();return kIOReturnSuccess;}
+                if(hint.valid && hint.source==5 && self->associated && upgrade)++self->regulatoryWorldUpgrades;
                 self->regulatoryHint=hint;self->scanRegulatory.reset();++self->regulatoryEpoch;
             }else{
                 self->regulatoryVersion=v->version;self->scanRegulatory.load({v->data,v->bytes},v->version);++self->regulatoryEpoch;
@@ -847,6 +863,16 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         BE201Log::append("BE201-REG refresh result=%d valid=%u bytes=%u mcc=0x%x source=%u channels=%u active=%u\n",result,scanRegulatory.valid,reply.bytes,scanRegulatory.mcc,scanRegulatory.source,scanRegulatory.count,scanRegulatory.activeCount({nvm,sizeof nvm},regulatoryLarSupported));
         publish();publishLog();
     }
+    // 2026-12-01: firmware SCAN_ABORT_UMAC (LONG_GROUP 0x0e, iwl_umac_scan_abort {le32 uid, le32 flags}); our
+    // scan requests use uid 0. The firmware then reports SCAN_COMPLETE_UMAC (aborted) through scanCompleteStatus.
+    int abortScanForJoin(){
+        if(!scanning || survey.enabled || scanAssociated || closing || !readyFlag)return -1;
+        struct {uint32_t uid,flags;} abort{0,0};
+        int result=command(0x0e,1,&abort,sizeof abort);
+        ++joinScanAborts;if(result)++joinScanAbortFailures;joinScanAbortLast=result;
+        BE201Log::append("BE201-SCAN abort for join result=%d join_channel=%u\n",result,unsigned(ic()->ic_wcl_join_channel));
+        publish();publishLog();return result;
+    }
     int startScan(){
         if(scanning || regulatoryRefreshing)return 0;
         if(associated && authorized && ic()->ic_state==IEEE80211_S_RUN && !survey.enabled){
@@ -866,8 +892,19 @@ struct ItlBE201::State : BE201NativeEngineCallbacks {
         scanFragmented=scanAssociated && !survey.enabled;
         scanEbs=scanEbsPolicy.use(scanAssociated,survey.enabled,scanFragmented);
         scanSuccessful=true;
-        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:0,survey.enabled&&survey.longDwell?220:110,scanFragmented,scanEbs);
+        // WCL join: scan only the candidate's channel (one pass, see ieee80211_end_scan). The builder rejects
+        // a channel outside the NVM profile; fall back to every channel then.
+        const unsigned joinChannel=(!survey.enabled && !scanAssociated)?ic()->ic_wcl_join_channel:0;
+        bool valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,survey.enabled?survey.channel:joinChannel,survey.enabled&&survey.longDwell?220:110,scanFragmented,scanEbs);
+        if(!valid && joinChannel){ic()->ic_wcl_join_channel=0;
+            valid=be201::passiveScan(*request,{nvm,sizeof(nvm)},ic()->ic_myaddr,scanAssociated,0,110,scanFragmented,scanEbs);}
+        if(valid && joinChannel && ic()->ic_wcl_join_channel){++joinChannelScans;ic()->ic_wcl_join_channel_used=true;}
         scanActiveChannels=valid?be201::enableActiveScan(*request,{nvm,sizeof nvm},ic()->ic_myaddr,scanRegulatory,scanAssociated && !survey.enabled,regulatoryLarSupported):0;
+        if(valid && !survey.enabled && ic()->ic_wcl_scan_requested && ic()->ic_wcl_scan_active && ic()->ic_wcl_scan_ssid_length){
+            unsigned directed=be201::enableDirectedScan(*request,{nvm,sizeof nvm},ic()->ic_myaddr,scanRegulatory,
+                ic()->ic_wcl_scan_ssid,ic()->ic_wcl_scan_ssid_length,regulatoryLarSupported);
+            if(directed){scanActiveChannels=directed;++directedScans;directedScanChannels=directed;}
+        }
         if(valid){++scanRequests;if(scanAssociated)++associatedScanRequests;
             if(scanFragmented)++fragmentedScanRequests;
             if(scanEbs)++scanEbsRequests;
@@ -1472,7 +1509,11 @@ int ItlBE201::backgroundScan(ieee80211com *ic){
     uint64_t stamp,now;clock_get_uptime(&stamp);absolutetime_to_nanoseconds(stamp,&now);
     // EBUSY leaves F_BGSCAN clear; Airport's existing completion callback
     // returns cached results. Never defer genuine roaming or weak-link scans.
-    if(!state->survey.enabled && cache && state->associated && state->authorized && ic->ic_state==IEEE80211_S_RUN &&
+    // 2026-12-03: a scan macOS asked for by name (Instant Hotspot's hidden iPhone hotspot) can't be answered from the
+    // cache: run it, or airportd gets Busy on every try and gives up ("Failed to scan for hotspot network").
+    const bool directed=ic->ic_wcl_scan_requested && ic->ic_wcl_scan_active && ic->ic_wcl_scan_ssid_length;
+    if(directed && cache)++state->directedCacheBypass;
+    if(!directed && !state->survey.enabled && cache && state->associated && state->authorized && ic->ic_state==IEEE80211_S_RUN &&
        ic->ic_bss && ic->ic_node_checkrssi(ic,ic->ic_bss) && state->lastScanCompletedNs &&
        now>=state->lastScanCompletedNs){
         const uint64_t age=now-state->lastScanCompletedNs;
@@ -1486,6 +1527,7 @@ int ItlBE201::backgroundScan(ieee80211com *ic){
 }
 UInt32 ItlBE201::supportedFeatures(){return kIONetworkFeatureMultiPages;}
 void ItlBE201::clearScanningFlags(){if(state)state->scanning=false;}
+int ItlBE201::restartScanForJoin(){return state?state->abortScanForJoin():-1;}
 IOReturn ItlBE201::setHTMode(bool enabled){
     if(!state || !state->readyFlag || state->closing)return kIOReturnNotReady;
     struct Change{ItlBE201 *self;bool enabled;} change{this,enabled};
@@ -1633,7 +1675,18 @@ IOReturn ItlBE201::enable(IONetworkInterface *){
         }
         state->closing=false;
         IOInterruptState saved=IOSimpleLockLockDisableInterrupt(state->txLock);state->management.start();state->data.start();IOSimpleLockUnlockEnableInterrupt(state->txLock,saved);
-        self->com.ic_ac.ac_if.if_flags|=IFF_UP|IFF_RUNNING;ieee80211_begin_scan(&self->com.ic_ac.ac_if);return kIOReturnSuccess;
+        self->com.ic_ac.ac_if.if_flags|=IFF_UP|IFF_RUNNING;ieee80211_begin_scan(&self->com.ic_ac.ac_if);
+#if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_26_0
+        // Like iwx_init: tell WCL the driver is available. Without it WCLSystemStateManager
+        // stays in its initial deferred state, never sends the FW-load notification, and
+        // never loads the hardware MAC (joins keeping it fail SET_MAC_ADDRESS with 00:00..).
+        // A WCL MAC restart reports READY itself from completeWCLMacRestart.
+        if(!self->com.ic_wcl_mac_reconfig && self->com.ic_event_handler){
+            ++state->wclReadyEvents;state->publish();
+            self->com.ic_event_handler(&self->com,IEEE80211_EVT_DRIVER_READY,nullptr);
+        }
+#endif
+        return kIOReturnSuccess;
     },this);
 }
 IOReturn ItlBE201::startDeferredFirmware(){

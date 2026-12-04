@@ -108,4 +108,29 @@ inline unsigned enableActiveScan(be201_scan::iwl_scan_req_umac_v18 &request,View
  }
  return count;
 }
+// 2026-12-03: macOS asked for a named network (Instant Hotspot's hidden iPhone hotspot, or another hidden SSID).
+// As Linux iwl_scan_build_ssids does for one SSID: direct_scan[0] carries the name and per-channel bit0 selects
+// it; the firmware puts it into the template's empty SSID IE. Only channels where the current regulatory
+// profile permits active probing; radar/passive channels stay passive. Also when not associated.
+inline unsigned enableDirectedScan(be201_scan::iwl_scan_req_umac_v18 &request,View nvm,const uint8_t mac[6],
+                                   const ScanRegulatory &reg,const uint8_t *ssid,unsigned length,bool larSupported=false){
+ if(!ssid || !length || length>32 || !reg.valid || !mac || (mac[0]&1))return 0;
+ auto &p=request.scan_params;
+ if(p.general_params.passive_dwell[0]!=110 || !p.channel_params.count || p.channel_params.count>SCAN_MAX_NUM_CHANS_V4)return 0;
+ unsigned any=0;for(unsigned i=0;i<6;++i)any|=mac[i];if(!any)return 0;
+ unsigned count=0;
+ for(unsigned i=0;i<p.channel_params.count && i<SCAN_MAX_NUM_CHANS_V4;++i){
+  auto &channel=p.channel_params.channel_config[i];
+  if(reg.permits(nvm,channel.channel_num,larSupported)){channel.flags|=1U;++count;}
+ }
+ if(count){
+  p.general_params.flags&=~(1U<<11);
+  p.general_params.flags|=1U<<7;
+  wildcardProbe(p.probe_params.preq,mac);
+  memset(&p.probe_params.direct_scan[0],0,sizeof p.probe_params.direct_scan[0]);
+  p.probe_params.direct_scan[0].id=0;p.probe_params.direct_scan[0].len=uint8_t(length);
+  memcpy(p.probe_params.direct_scan[0].ssid,ssid,length);
+ }
+ return count;
+}
 }

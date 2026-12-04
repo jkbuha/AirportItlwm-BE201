@@ -122,7 +122,12 @@ bool AirportItlwmSkywalkInterface::initWCL()
     joinTimer = IOTimerEventSource::timerEventSource(this, wclJoinTimeout);
     if (!joinTimer)
         return false;
-    return instance->getWorkQueue()->addEventSource(joinTimer) == kIOReturnSuccess;
+    if (instance->getWorkQueue()->addEventSource(joinTimer) != kIOReturnSuccess)
+        return false;
+    scanQueueTimer = IOTimerEventSource::timerEventSource(this, wclScanQueueTimeout);
+    if (!scanQueueTimer)
+        return false;
+    return instance->getWorkQueue()->addEventSource(scanQueueTimer) == kIOReturnSuccess;
 }
 
 void AirportItlwmSkywalkInterface::stopWCL()
@@ -137,6 +142,13 @@ void AirportItlwmSkywalkInterface::stopWCL()
             joinTimer->getWorkLoop()->removeEventSource(joinTimer);
         OSSafeReleaseNULL(joinTimer);
     }
+    if (scanQueueTimer) {
+        scanQueueTimer->cancelTimeout();
+        if (scanQueueTimer->getWorkLoop())
+            scanQueueTimer->getWorkLoop()->removeEventSource(scanQueueTimer);
+        OSSafeReleaseNULL(scanQueueTimer);
+    }
+    wclScanQueueHead = wclScanQueueCount = 0;   // shutting down: WCL is gone, no ScanDone to post
     if (scanSource)
         scanSource->cancelTimeout();
     scanPending = joinPending = false;
@@ -292,10 +304,24 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
     ieee80211com *ic = fHalService->get80211Controller();
     if (!(ic->ic_if.if_flags & IFF_RUNNING))
         return kIOReturnNotReady;
-    if (scanPending || joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN))
-        return kIOReturnBusy;
-    if (ic->ic_state == IEEE80211_S_AUTH || ic->ic_state == IEEE80211_S_ASSOC)
-        return kIOReturnBusy;
+    if (scanPending || joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN) ||
+        ic->ic_state == IEEE80211_S_AUTH || ic->ic_state == IEEE80211_S_ASSOC) {
+        // Busy: queue the request (its ScanDone follows when it has run) instead of failing it.
+        if (wclScanQueueCount >= kWCLScanQueueMax || !scanQueueTimer)
+            return kIOReturnBusy;
+        wclScanQueue[(wclScanQueueHead + wclScanQueueCount) % kWCLScanQueueMax] = scan;
+        ++wclScanQueueCount;
+        ++wclScanQueued;
+        instance->setProperty("BE201WCLScanQueued", wclScanQueued, 32);
+        scanQueueTimer->setTimeoutMS(100);
+        return kIOReturnSuccess;
+    }
+    return startWCLScan(scan);
+}
+
+IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanRequest &scan)
+{
+    ieee80211com *ic = fHalService->get80211Controller();
     if (scan.channelCount) {
         bool usable = false;
         for (unsigned channel = 1; channel <= IEEE80211_CHAN_MAX; ++channel)
@@ -347,6 +373,51 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     scanSource->cancelTimeout();
     fHalService->get80211Controller()->ic_wcl_scan_requested = false;
     instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
+    if (wclScanQueueCount && scanQueueTimer)
+        scanQueueTimer->setTimeoutMS(100);
+}
+
+void AirportItlwmSkywalkInterface::flushWCLScanQueue(IOReturn status)
+{
+    if (scanQueueTimer)
+        scanQueueTimer->cancelTimeout();
+    while (wclScanQueueCount) {
+        wclScanQueueHead = (wclScanQueueHead + 1) % kWCLScanQueueMax;
+        --wclScanQueueCount;
+        ++wclScanQueueFlushed;
+        instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
+    }
+    wclScanQueueHead = 0;
+    instance->setProperty("BE201WCLScanQueueFlushed", wclScanQueueFlushed, 32);
+}
+
+// Runs from its own timer, not from the scan-done event: net80211 still has IEEE80211_F_BGSCAN set while it
+// reports the end of a scan.
+void AirportItlwmSkywalkInterface::wclScanQueueTimeout(OSObject *owner, IOTimerEventSource *)
+{
+    auto self = OSDynamicCast(AirportItlwmSkywalkInterface, owner);
+    if (!self || self->wclStopping || !self->fHalService)
+        return;
+    ieee80211com *ic = self->fHalService->get80211Controller();
+    while (self->wclScanQueueCount) {
+        if (self->scanPending || self->joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN) ||
+            ic->ic_state == IEEE80211_S_AUTH || ic->ic_state == IEEE80211_S_ASSOC) {
+            self->scanQueueTimer->setTimeoutMS(100);
+            return;
+        }
+        AirportWCL::ScanRequest scan = self->wclScanQueue[self->wclScanQueueHead];
+        self->wclScanQueueHead = (self->wclScanQueueHead + 1) % kWCLScanQueueMax;
+        --self->wclScanQueueCount;
+        IOReturn status = (ic->ic_if.if_flags & IFF_RUNNING) ? self->startWCLScan(scan) : kIOReturnNotReady;
+        if (status == kIOReturnSuccess) {
+            ++self->wclScanQueueStarted;
+            self->instance->setProperty("BE201WCLScanQueueStarted", self->wclScanQueueStarted, 32);
+            return;   // one at a time; its completion leaves scanPending false and the next tick runs the rest
+        }
+        ++self->wclScanQueueFailed;
+        self->instance->setProperty("BE201WCLScanQueueFailed", self->wclScanQueueFailed, 32);
+        self->instance->postMessage(self, AirportWCL::ScanDone, &status, sizeof(status), true);
+    }
 }
 
 void AirportItlwmSkywalkInterface::completeWCLScan()
@@ -567,6 +638,9 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     ic->ic_flags |= IEEE80211_F_DESBSSID;
     ic->ic_wcl_join_requested = true;
     ic->ic_wcl_scan_requested = false;
+    // Scan only the channel WCL selected the candidate on; end_scan clears it after one pass.
+    ic->ic_wcl_join_channel = AirportWCL::joinScanChannel(join.channelSpec);
+    ic->ic_wcl_join_channel_used = false;
     current_authtype_lower = join.lowerAuth;
     current_authtype_upper = join.upperAuth;
     explicit_bzero(&join, sizeof(join));
@@ -577,6 +651,10 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     bzero(wclBeaconInfo, sizeof(wclBeaconInfo));
     disassocIsVoluntary = false;
     joinTimer->setTimeoutMS(30000);
+    // The unassociated HAL scans continuously; a join otherwise waits for the running full pass to
+    // finish. Abort it so the next pass is the channel-hinted one (that pass keeps the hint).
+    if (ic->ic_wcl_join_channel && ic->ic_state == IEEE80211_S_SCAN && fHalService->getDriverController())
+        fHalService->getDriverController()->restartScanForJoin();
     if (ic->ic_state != IEEE80211_S_SCAN && ic->ic_newstate(ic, IEEE80211_S_SCAN, -1)) {
         joinPending = false;
         joinTimer->cancelTimeout();
@@ -607,6 +685,10 @@ void AirportItlwmSkywalkInterface::resumeWCLJoin()
 
 void AirportItlwmSkywalkInterface::finishWCLJoin(uint16_t status, uint16_t reason, IOReturn driverStatus)
 {
+    fHalService->get80211Controller()->ic_wcl_join_channel = 0;
+    fHalService->get80211Controller()->ic_wcl_join_channel_used = false;
+    if (wclScanQueueCount && scanQueueTimer)
+        scanQueueTimer->setTimeoutMS(100);
     if (!joinPending)
         return;
     AirportWCL::ConnectionEvent event = {};
@@ -642,6 +724,8 @@ void AirportItlwmSkywalkInterface::wclJoinTimeout(OSObject *owner, IOTimerEventS
 IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
 {
     ieee80211com *ic = fHalService->get80211Controller();
+    ic->ic_wcl_join_channel = 0;
+    ic->ic_wcl_join_channel_used = false;
     portAuthorized = false;
     updateWCLLinkQuality(true);
     joinPending = false;
@@ -739,17 +823,22 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                     resumeWCLJoin();
                 break;
             }
-            if (ready) {
-                uint32_t reset = 1; // Native resetInterfacesComplete, only after HAL success.
-                instance->postMessage(this, AirportWCL::ResetInterface, &reset, sizeof(reset), true);
-            }
             AirportWCL::DriverAvailability event = {};
             event.version = 3;
             event.available = ready;
             event.reason = ready ? 0xe0821803 : 0xe0821804;
             instance->postMessage(this, AirportWCL::DriverAvailable, &event, sizeof(event), true);
-            if (ready)
+            if (ready) {
+                // Native resetInterfacesComplete, only after HAL success. Post it after
+                // DriverAvailable: WCLSystemStateManager drops ResetInterface(1) while it is
+                // deferred (any earlier DRIVER_STOPPED), and DriverAvailable is what leaves that
+                // state. Missing it skips the FW-load notification, so WCLConfigManager never
+                // loads the hardware MAC (0x167) and joins that keep the hardware address
+                // (Instant Hotspot, Private Wi-Fi Address off) fail SET_MAC_ADDRESS with 00:00:..
+                uint32_t reset = 1;
+                instance->postMessage(this, AirportWCL::ResetInterface, &reset, sizeof(reset), true);
                 resumeWCLJoin();
+            }
             break;
         }
         case IEEE80211_EVT_BEACON: {
@@ -861,6 +950,12 @@ IOReturn AirportItlwmSkywalkInterface::getWCL_VALID_CHANNEL_COUNT(unsigned long 
     for (unsigned i = 1; i < IEEE80211_CHAN_MAX; ++i)
         if (isset(ic->ic_chan_active, i))
             ++*count;
+    // v3 (from AirportBZ): ic_chan_active is rebuilt only by ieee80211_setmode(); if it is still empty, report
+    // the channels the driver knows instead of "none", which would make IO80211 drop every scan channel.
+    if (!*count)
+        for (unsigned i = 1; i < IEEE80211_CHAN_MAX; ++i)
+            if (ic->ic_channels[i].ic_freq != 0)
+                ++*count;
     return kIOReturnSuccess;
 }
 
@@ -1010,9 +1105,13 @@ IOReturn AirportItlwmSkywalkInterface::copyWCLChannels(void *data)
     auto info = static_cast<AirportWCL::NativeChannelInfo *>(data);
     bzero(info, sizeof(*info));
     ieee80211com *ic = fHalService->get80211Controller();
+    bool chanActiveEmpty = true;   // v3: same fallback as getWCL_VALID_CHANNEL_COUNT
+    for (unsigned i = 1; i <= IEEE80211_CHAN_MAX && chanActiveEmpty; ++i)
+        if (isset(ic->ic_chan_active, i))
+            chanActiveEmpty = false;
     for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; ++i) {
         const ieee80211_channel *channel = &ic->ic_channels[i];
-        if (!isset(ic->ic_chan_active, i) || !channel->ic_freq)
+        if ((!isset(ic->ic_chan_active, i) && !chanActiveEmpty) || !channel->ic_freq)
             continue;
         AirportWCL::appendChannel(*info, i, IEEE80211_IS_CHAN_5GHZ(channel),
             channel->ic_flags & IEEE80211_CHAN_DFS,

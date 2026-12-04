@@ -1407,6 +1407,14 @@ ieee80211_end_scan(struct _ifnet *ifp)
     int roamscan = bgscan &&
                 (ic->ic_flags & IEEE80211_F_DISABLE_BG_AUTO_CONNECT) == 0;
     
+#ifdef AIRPORT_WCL
+    /* A join-channel scan is one pass only: if the BSS was not there, the next pass scans everything.
+     * A pass that did not use the hint (e.g. aborted for the join) leaves it for the next scan. */
+    if (ic->ic_wcl_join_channel_used) {
+        ic->ic_wcl_join_channel = 0;
+        ic->ic_wcl_join_channel_used = false;
+    }
+#endif
     if (ic->ic_event_handler)
         (*ic->ic_event_handler)(ic, IEEE80211_EVT_SCAN_DONE, NULL);
     

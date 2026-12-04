@@ -47,5 +47,6 @@ public:
     const char *getFirmwareCountryCode() override { return "ZZ"; }
     uint32_t getTxQueueSize() override { return 64; }
     void clearScanningFlags() override;
+    int restartScanForJoin() override;
     IOReturn setMulticastList(IOEthernetAddress *, int) override { return kIOReturnSuccess; }
 };

@@ -858,6 +858,18 @@ IOReturn AirportItlwm::applyBE201HardwareAddress(const UInt8 address[6])
     // commandSleep may release it during shutdown/bootstrap; reject another
     // change until both this call and its real SCAN completion have finished.
     auto ic = fHalService->get80211Controller();
+    // 2026-12-01: WCL sends an all-zero (or multicast) address for networks whose Private Wi-Fi Address is
+    // Off ("Will NOT use private MAC (mac=(null))"). Rejecting it failed every such join with BadArgument.
+    // Treat it as "keep the current address": the request then takes the Unchanged path below.
+    UInt8 currentAddress[6];
+    {
+        uint8_t bits = 0;
+        for (unsigned i = 0; i < 6; ++i) bits |= address[i];
+        if (!bits || (address[0] & 1)) {
+            memcpy(currentAddress, ic->ic_myaddr, 6);
+            address = currentAddress;
+        }
+    }
     const bool initializing = be201MacUpdateInProgress || ic->ic_wcl_mac_reconfig ||
         ((ic->ic_if.if_flags & IFF_UP) && !(ic->ic_if.if_flags & IFF_RUNNING));
     const auto update = AirportWCL::planMacUpdate(ic->ic_myaddr, address, 6, initializing);
@@ -1085,6 +1097,10 @@ getCARD_CAPABILITIES(OSObject *object,
     cd->capabilities[2] = (1 << (APPLE80211_CAP_WME - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_40MHZ - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_20MHZ - 16));
+    // 2026-12-03 (from ForbiddenItlwm 0.7.0-beta.2): Apple80211Scan checks byte 9 bit 1 before sending
+    // SCAN_SSID_LIST (airportd's Instant Hotspot / hidden-SSID scans) through APPLE80211_IOC_SCAN_REQ, which WCL
+    // handles, instead of the legacy SCAN_REQ_MULTIPLE that fails with -3903 on WCL.
+    cd->capabilities[9] |= 0x02;
     // Tahoe WCLDeviceConfiguration::isHeSupported reads byte 17, bit 7.
     // WCL uses this capability together with the BSS HE IE for PHY reporting.
     if (caps & IEEE80211_C_HE)
