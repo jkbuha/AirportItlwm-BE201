@@ -2149,7 +2149,11 @@ ieee80211_recv_probe_resp(struct ieee80211com *ic, mbuf_t m,
      * a non-zero-length SSID filled with zeroes that we may have
      * received earlier in a beacon.
      */
+    if (isprobe)
+        ic->ic_probe_resp_rx++;
     if (ssid[1] != 0 && ni->ni_essid[0] == '\0') {
+        if (isprobe)
+            ic->ic_hidden_ssid_fills++;
         ni->ni_esslen = ssid[1];
         memset(ni->ni_essid, 0, sizeof(ni->ni_essid));
         /* we know that ssid[1] <= IEEE80211_NWID_LEN */

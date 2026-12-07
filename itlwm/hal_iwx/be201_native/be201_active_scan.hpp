@@ -108,6 +108,21 @@ inline unsigned enableActiveScan(be201_scan::iwl_scan_req_umac_v18 &request,View
  }
  return count;
 }
+// 2026-12-04: keep only the channels macOS asked for (WCL channel bitmap, bit n = channel n), as
+// iwx/iwm do via scanChannelSelected. Instant Hotspot asks for the iPhone's one channel; scanning all
+// 20 active channels took ~11 s per attempt. Leaves the request untouched if nothing would remain.
+inline unsigned restrictScanChannels(be201_scan::iwl_scan_req_umac_v18 &request,const uint8_t bitmap[32]){
+ auto &p=request.scan_params;unsigned n=p.channel_params.count,kept=0;
+ if(!bitmap || !n || n>SCAN_MAX_NUM_CHANS_V4)return 0;
+ for(unsigned i=0;i<n;++i){unsigned ch=p.channel_params.channel_config[i].channel_num;
+  if(ch<256 && (bitmap[ch/8]&(1U<<(ch%8))))++kept;}
+ if(!kept || kept==n)return kept==n?n:0;
+ unsigned out=0;
+ for(unsigned i=0;i<n;++i){unsigned ch=p.channel_params.channel_config[i].channel_num;
+  if(ch<256 && (bitmap[ch/8]&(1U<<(ch%8)))){if(out!=i)p.channel_params.channel_config[out]=p.channel_params.channel_config[i];++out;}}
+ for(unsigned i=out;i<n;++i)memset(&p.channel_params.channel_config[i],0,sizeof p.channel_params.channel_config[i]);
+ p.channel_params.count=uint8_t(out);return out;
+}
 // 2026-12-03: macOS asked for a named network (Instant Hotspot's hidden iPhone hotspot, or another hidden SSID).
 // As Linux iwl_scan_build_ssids does for one SSID: direct_scan[0] carries the name and per-channel bit0 selects
 // it; the firmware puts it into the template's empty SSID IE. Only channels where the current regulatory

@@ -450,6 +450,8 @@ struct ieee80211com {
     uint8_t ic_wcl_scan_ssid[32];
     bool ic_wcl_scan_restricted;
     uint8_t ic_wcl_scan_channels[32];
+    uint32_t ic_probe_resp_rx;       /* 2026-12-04: probe responses received (any) */
+    uint32_t ic_hidden_ssid_fills;   /* 2026-12-04: hidden-SSID node named from a probe response */
     /* 2026-12-01: 20 MHz control channel of a WCL join; the next scan probes only this channel.
      * One-shot: ieee80211_end_scan() clears it, so a miss falls back to a full scan. 0 = none. */
     uint8_t ic_wcl_join_channel;
