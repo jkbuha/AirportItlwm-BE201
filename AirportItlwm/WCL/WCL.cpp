@@ -216,6 +216,7 @@ void AirportItlwmSkywalkInterface::free()
 {
     if (joinTimer)
         stopWCL();
+    clearWCLScanResults();
     IO80211InfraProtocol::free();
 }
 
@@ -333,6 +334,7 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanReques
     }
     scanPending = true;
     scanCompleted = false;
+    clearWCLScanResults();
     scanSkipCompletion = ic->ic_state == IEEE80211_S_SCAN &&
         ((scan.type != 2 && scan.ssidLength != 0) ||
          ic->ic_wcl_scan_ssid_length != 0 || ic->ic_des_esslen != 0);
@@ -372,6 +374,16 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     scanCompleted = false;
     scanSource->cancelTimeout();
     fHalService->get80211Controller()->ic_wcl_scan_requested = false;
+    // Results were posted as beacons arrived and macOS dates them by arrival; auto-join asks for ~3.5 s scans
+    // with a max result age of ~0.7 s, so it drops networks heard early in the scan (ForbiddenItlwm #119).
+    // Post the latest result per BSS again now so all are current at ScanDone.
+    if (status == kIOReturnSuccess) {
+        for (unsigned i = 0; i < wclScanResultCount; i++)
+            instance->postMessage(this, AirportWCL::ScanResult, wclScanResults[i].data, wclScanResults[i].size, true);
+        wclScanReposted += wclScanResultCount;
+        instance->setProperty("BE201WCLScanReposted", wclScanReposted, 32);
+    }
+    clearWCLScanResults();
     instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
     if (wclScanQueueCount && scanQueueTimer)
         scanQueueTimer->setTimeoutMS(100);
@@ -462,8 +474,40 @@ void AirportItlwmSkywalkInterface::publishWCLBeacon(const ieee80211_node *node, 
             memcpy(wclBssInfo, metadata, messageSize);
         }
     }
+    if (scanPending && AirportWCL::scanChannelSelected(ic->ic_wcl_scan_channels, ic->ic_wcl_scan_restricted, channel))
+        keepWCLScanResult(metadata, messageSize);
     instance->postMessage(this, AirportWCL::ScanResult, metadata, messageSize, true);
     IOFree(metadata, size);
+}
+
+void AirportItlwmSkywalkInterface::keepWCLScanResult(const AirportWCL::BeaconMetadata *metadata, size_t size)
+{
+    unsigned i;
+    for (i = 0; i < wclScanResultCount; i++)
+        if (wclScanResults[i].channel == metadata->channel && !memcmp(wclScanResults[i].bssid, metadata->bssid, 6))
+            break;
+    if (i == kWCLScanResultCopies)
+        return;
+    void *data = IOMalloc(size);
+    if (!data)
+        return;
+    memcpy(data, metadata, size);
+    if (i < wclScanResultCount)
+        IOFree(wclScanResults[i].data, wclScanResults[i].size);
+    else
+        wclScanResultCount++;
+    memcpy(wclScanResults[i].bssid, metadata->bssid, 6);
+    wclScanResults[i].channel = uint8_t(metadata->channel);
+    wclScanResults[i].size = uint32_t(size);
+    wclScanResults[i].data = data;
+}
+
+void AirportItlwmSkywalkInterface::clearWCLScanResults()
+{
+    for (unsigned i = 0; i < wclScanResultCount; i++)
+        IOFree(wclScanResults[i].data, wclScanResults[i].size);
+    bzero(wclScanResults, sizeof(wclScanResults));
+    wclScanResultCount = 0;
 }
 
 void AirportItlwmSkywalkInterface::clearWCLPMKSA()

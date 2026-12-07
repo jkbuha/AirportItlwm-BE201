@@ -456,6 +456,20 @@ private:
     void finishWCLScan(IOReturn);
     void finishWCLJoin(uint16_t, uint16_t, IOReturn);
     void publishWCLBeacon(const ieee80211_node *, const uint8_t *, size_t);
+    void keepWCLScanResult(const AirportWCL::BeaconMetadata *, size_t);
+    void clearWCLScanResults();
+    // Latest result per BSS of the scan in progress, posted again just before ScanDone (finishWCLScan).
+    // From ForbiddenItlwm 7c650f6 (deeveedee-git/itlwm 63c62b7).
+    struct WCLScanResultCopy {
+        uint8_t bssid[6];
+        uint8_t channel;
+        uint32_t size;
+        void *data;
+    };
+    static constexpr unsigned kWCLScanResultCopies = 96;
+    WCLScanResultCopy wclScanResults[kWCLScanResultCopies] = {};
+    unsigned wclScanResultCount = 0;
+    uint32_t wclScanReposted = 0;
     IOTimerEventSource *joinTimer;
     static constexpr unsigned kWCLScanQueueMax = 4;
     AirportWCL::ScanRequest wclScanQueue[kWCLScanQueueMax];
