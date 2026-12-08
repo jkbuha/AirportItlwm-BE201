@@ -1776,7 +1776,10 @@ IOReturn ItlBE201::disable(IONetworkInterface *){
         state->desired=state->executingState=IEEE80211_S_INIT;
         state->desiredArgument=state->executingArgument=-1;
 #endif
-        if(state->stackNewState)state->stackNewState(&self->com,IEEE80211_S_INIT,-1);
+        // attach() calls disable() when the firmware boot fails, before
+        // ieee80211_media_init() has created ic_bss: the stack INIT transition
+        // would dereference a NULL bss node (panic on a failed hibernate resume).
+        if(state->stackNewState && self->com.ic_bss)state->stackNewState(&self->com,IEEE80211_S_INIT,-1);
         state->keyState.reset();state->clearPendingKeys();state->pendingKeyDelete=0;state->associated=state->authorized=false;
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_26_0
         if(self->com.ic_wcl_mac_reconfig){
